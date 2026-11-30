@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ 平台闪屏：底色与 App 深色背景一致、图标透明，冷启动无缝进入（不显示品牌图标）。
+         注：App 外观由应用内设置(深色)控制，系统闪屏无法读取该设置，故这里统一对齐深色；若改用浅色外观需同步改底色 -->
+    <style name="Theme.OralStudy" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">#070B14</item>
+        <item name="android:windowSplashScreenBackground">#070B14</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_blank</item>
+    </style>
+</resources>

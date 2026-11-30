@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- CosyVoice 返回的临时音频地址是 http（阿里云 OSS 结果桶），Android 9+ 默认禁明文，仅对该域名放行 -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">aliyuncs.com</domain>
+    </domain-config>
+</network-security-config>

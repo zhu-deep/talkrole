@@ -1,0 +1,1638 @@
+package com.english.oralstudy.ui.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.english.oralstudy.Constants
+import com.english.oralstudy.data.audio.AudioRecorder
+import com.english.oralstudy.data.llm.DeepSeekBalance
+import com.english.oralstudy.data.llm.DeepSeekProvider
+import com.english.oralstudy.data.llm.LlmMessage
+import com.english.oralstudy.data.llm.LlmProvider
+import com.english.oralstudy.data.llm.LlmRequest
+import com.english.oralstudy.data.llm.PromptSet
+import com.english.oralstudy.data.PracticeStats
+import com.english.oralstudy.data.PracticeStatsLoader
+import com.english.oralstudy.data.local.db.AppDatabase
+import com.english.oralstudy.data.local.entity.Chunk
+import com.english.oralstudy.data.local.entity.Conversation
+import com.english.oralstudy.data.local.entity.Document
+import com.english.oralstudy.data.local.entity.Lesson
+import com.english.oralstudy.data.local.entity.Message
+import com.english.oralstudy.data.local.entity.UsageRecord
+import com.english.oralstudy.data.processor.DocumentProcessor
+import com.english.oralstudy.data.settings.AppSettings
+import com.english.oralstudy.data.settings.ExplanationMode
+import com.english.oralstudy.data.settings.PracticeLanguage
+import com.english.oralstudy.data.stt.SttEngine
+import com.english.oralstudy.data.tts.TtsInitStatus
+import com.english.oralstudy.data.tts.TtsManager
+import com.english.oralstudy.data.tts.TtsProvider
+import com.english.oralstudy.util.LogUtils
+import com.english.oralstudy.util.TextSearcher
+import com.english.oralstudy.util.bi
+import com.english.oralstudy.util.toUserFriendlyMessage
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import retrofit2.HttpException
+
+/**
+ * 聊天界面 ViewModel
+ * 处理文档上传、解析、分块、搜索、LLM 对话、TTS 朗读
+ */
+class ChatViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = AppDatabase.getInstance(application)
+
+    // LLM Provider：缓存实例，Key 是否配置在发消息入口统一拦截
+    private var cachedDeepSeekProvider: DeepSeekProvider? = null
+    private fun getLlmProvider(): LlmProvider {
+        return cachedDeepSeekProvider ?: DeepSeekProvider().also { cachedDeepSeekProvider = it }
+    }
+
+    // TTS 提供者：由 TtsManager 按模型下载状态动态选择
+    // （Kokoro 模型就绪 → 本地离线 Kokoro；否则降级系统 TTS）
+    private val ttsProvider: TtsProvider
+        get() = TtsManager.getProvider()
+    private val audioRecorder = AudioRecorder(application)
+    private val sttEngine = SttEngine(application)
+
+    // 全局录音监听：只要有任意来源在占用麦克风（含系统输入法语音输入），就停止朗读
+    private var audioManager: AudioManager? = null
+    private var recordingCallback: AudioManager.AudioRecordingCallback? = null
+
+    // 网络恢复监听：断网报错不能一直挂在界网上（见 registerNetworkListener）
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    // 瞬时报错的自动淡出任务
+    private var errorHideJob: Job? = null
+    private val documentProcessor = DocumentProcessor(
+        context = application,
+        documentDao = db.documentDao(),
+        lessonDao = db.lessonDao(),
+        chunkDao = db.chunkDao()
+    )
+
+    // UI 状态
+    private val _uiState = MutableStateFlow(ChatUiState())
+    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    // 当前会话 ID
+    private var currentConversationId: Long? = null
+
+    // 当前文档 ID（文档库列表要标出"当前"，所以对外只读）
+    private var currentDocumentId: Long? = null
+    val activeDocumentId: Long? get() = currentDocumentId
+
+    // 正在进行的解析任务，"取消"按钮取消它
+    private var parseJob: Job? = null
+
+    // 当前文档的所有 Lesson
+    private var allLessons: List<Lesson> = emptyList()
+
+    // 当前文档的所有文本块（用于搜索）
+    private var allChunks: List<Chunk> = emptyList()
+
+    // 用户选择的练习范围（Lesson ID 集合，空集表示全文档）
+    private var selectedLessonIds: Set<Long> = emptySet()
+
+    // 文档库全量（Room 流的原样快照）。界面只展示当前练习语言那一侧
+    private var allDocuments: List<Document> = emptyList()
+
+    // 当前跟读句
+    private var currentPracticeSentence: String? = null
+
+    // 对话历史（用于上下文组装）
+    private var conversationHistory: List<Pair<String, String>> = emptyList() // (user, assistant)
+
+    // 是否通话模式（影响对话轮次上限）
+    private var isVoiceMode = false
+
+    // 练习模式：conversation/shadowing/document/free（重启后从设置恢复）
+    private var practiceMode: String = AppSettings.practiceMode
+
+    init {
+        // 先接好识别错误回调，再初始化 STT（初始化失败的报错才能显示到界面）
+        sttEngine.onRecognitionError = { errorMsg ->
+            _uiState.value = _uiState.value.copy(
+                isSttListening = false,
+                sttPartialText = null
+            )
+            setError(errorMsg, ErrorKind.TRANSIENT)
+        }
+        // 按住说话时把中间结果实时显示在浮层上
+        sttEngine.onPartialResult = { partial ->
+            _uiState.value = _uiState.value.copy(sttPartialText = partial)
+        }
+        // 识别器的音量是 dB（约 -2~10），换算成波形组件用的 16bit 振幅量级
+        sttEngine.onRmsChanged = { rms ->
+            val amplitude = (rms.coerceAtLeast(0f) * 3000f).toInt().coerceIn(0, 32768)
+            _uiState.value = _uiState.value.copy(recordingAmplitude = amplitude)
+        }
+        sttEngine.initialize()
+
+        registerMicRecordingListener()
+        registerNetworkListener()
+
+        // 加载文档库
+        loadDocumentLibrary()
+
+        // 加载上次会话
+        loadLastConversation()
+
+        // 配置录音回调
+        audioRecorder.onAmplitudeUpdate = { amplitude ->
+            _uiState.value = _uiState.value.copy(recordingAmplitude = amplitude)
+        }
+
+        audioRecorder.onRecordingComplete = { file ->
+            _uiState.value = _uiState.value.copy(
+                isRecording = false,
+                recordingDuration = 0,
+                recordingAmplitude = 0
+            )
+            // TODO: 将录音文件发送给 STT 识别
+        }
+
+        audioRecorder.onRecordingError = { error ->
+            _uiState.value = _uiState.value.copy(
+                isRecording = false,
+                recordingDuration = 0,
+                recordingAmplitude = 0
+            )
+            setError(error, ErrorKind.TRANSIENT)
+        }
+
+        // 定时刷新 TTS 状态和录音时长
+        viewModelScope.launch {
+            while (true) {
+                updateTtsStatus()
+                if (audioRecorder.isRecording()) {
+                    _uiState.value = _uiState.value.copy(
+                        recordingDuration = audioRecorder.getRecordingDuration()
+                    )
+                }
+                delay(500)
+            }
+        }
+
+        // TTS 模型下载回调（引导页/设置页共用）
+        val downloader = TtsManager.getDownloader()
+        downloader.onProgress = { downloaded, total, fileName, speed ->
+            _uiState.value = _uiState.value.copy(
+                modelDownloadedBytes = downloaded,
+                modelTotalBytes = total,
+                modelDownloadingFile = fileName,
+                modelDownloadSpeed = speed
+            )
+        }
+        downloader.onError = { errorMsg ->
+            _uiState.value = _uiState.value.copy(
+                isModelDownloading = false,
+                modelDownloadError = errorMsg
+            )
+        }
+        downloader.onComplete = {
+            // 下载完成：切换到 Kokoro 提供者
+            TtsManager.refreshProvider()
+            _uiState.value = _uiState.value.copy(
+                isModelDownloading = false,
+                modelDownloadError = null,
+                ttsModelReady = true,
+                showTtsSetup = false
+            )
+            AppSettings.ttsSetupDone = true
+        }
+
+        // 模型状态 + 首次启动显示 TTS 引导页（规则7）+ 恢复练习模式
+        _uiState.value = _uiState.value.copy(
+            ttsModelReady = downloader.isModelReady(),
+            modelDownloadedBytes = downloader.getDownloadedBytes(),
+            modelTotalBytes = downloader.getTotalBytes(),
+            showTtsSetup = !AppSettings.ttsSetupDone,
+            practiceMode = practiceMode,
+            conversationMode = AppSettings.conversationMode,
+            practiceLanguage = AppSettings.practiceLanguage,
+            explanationMode = AppSettings.explanationMode
+        )
+    }
+
+    /**
+     * 上传文档（文本类文件，按内容编码自动识别）
+     * 文件名由 SAF 的 DISPLAY_NAME 取，不让界面自己拼字符串
+     */
+    fun uploadDocument(uri: Uri) {
+        val fileName = displayNameOf(uri)
+        startImport(fileName) { onProgress ->
+            documentProcessor.processDocument(uri = uri, fileName = fileName, onProgress = onProgress)
+        }
+    }
+
+    /**
+     * 导入「粘贴文本」：标题就是文档名（取前 40 字，防止超长标题撑爆列表），
+     * 内容与文件上传走同一条解析流程
+     */
+    fun importPastedText(title: String, text: String) {
+        val base = title.trim().take(40).ifBlank { bi("粘贴文本", "Pasted text") }
+        val fileName = "$base.txt"
+        startImport(fileName) { onProgress ->
+            documentProcessor.processText(text = text, fileName = fileName, onProgress = onProgress)
+        }
+    }
+
+    /**
+     * 往指定文档末尾追加文本（增量解析：新课往后接、无标题的续写并进最后一课，
+     * 已有课的 ID 不变，练习进度与对话记录不受影响）
+     */
+    fun appendTextToDocument(document: Document, text: String) {
+        viewModelScope.launch {
+            try {
+                val added = withContext(Dispatchers.IO) {
+                    documentProcessor.appendText(document.id, text)
+                }
+                // 追加的是当前文档时，刷新内存里的课/句块，练习范围选择器立刻看到新课
+                if (document.id == currentDocumentId) {
+                    allLessons = db.lessonDao().getByDocumentIdSync(document.id)
+                    allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
+                    _uiState.value = _uiState.value.copy(lessons = allLessons)
+                }
+                val msg = if (added > 0) {
+                    bi("已追加 $added 节", if (added == 1) "Added $added section" else "Added $added sections")
+                } else {
+                    bi("已追加到最后一课", "Appended to the last lesson")
+                }
+                Toast.makeText(getApplication(), msg, Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(getApplication(), e.toUserFriendlyMessage(), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /**
+     * 导入流程共用外壳：解析 → 加载文档数据 → 建新会话 → 刷新界面。
+     * 新文档就是新对话：旧文档的对话历史、勾选范围、跟读句不能带进来，
+     * 否则第一次提问会拿旧上下文，范围勾选还会让检索结果为空
+     */
+    private fun startImport(
+        fileName: String,
+        parse: suspend ((String, Int) -> Unit) -> Long
+    ) {
+        parseJob?.cancel()
+        parseJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isLoading = true)
+
+            try {
+                val documentId = parse { stage, progress ->
+                    _uiState.value = _uiState.value.copy(
+                        parseStage = stage,
+                        parseProgress = progress
+                    )
+                }
+
+                // 加载文档数据
+                // 课文语言和当前练习语言不一致时跟着课文切过去，否则刚导完的文档立刻落到
+                // 另一侧列表，用户看到的就是"导入成功但文档不见了"
+                val detected = db.documentDao().getById(documentId)?.language
+                if (!detected.isNullOrBlank() && detected != _uiState.value.practiceLanguage.id) {
+                    applyPracticeLanguage(PracticeLanguage.of(detected))
+                    Toast.makeText(
+                        getApplication(),
+                        if (detected == PracticeLanguage.ZH.id) {
+                            bi("这篇是中文课文，已切到「练中文」", "Chinese text — practice switched to Chinese")
+                        } else {
+                            bi("这篇是英文课文，已切到「练英语」", "English text — practice switched to English")
+                        },
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                currentDocumentId = documentId
+                AppSettings.lastDocumentId = documentId
+                allLessons = db.lessonDao().getByDocumentIdSync(documentId)
+                allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
+
+                // 创建会话
+                val conversationId = db.conversationDao().insert(
+                    Conversation(
+                        title = bi(
+                            "与 ${baseNameOf(fileName)} 对话",
+                            "Chat about ${baseNameOf(fileName)}"
+                        ),
+                        lessonId = allLessons.firstOrNull()?.id,
+                        language = AppSettings.practiceLanguage.id
+                    )
+                )
+                currentConversationId = conversationId
+
+                conversationHistory = emptyList()
+                currentPracticeSentence = null
+                selectedLessonIds = emptySet()
+
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    uploadedFileName = fileName,
+                    lessons = allLessons,
+                    messages = emptyList(),
+                    currentPracticeSentence = null,
+                    selectedLessonIds = emptySet()
+                )
+            } catch (e: CancellationException) {
+                // 用户自己点的取消，不是故障，不弹错误。
+                // 被新上传顶掉的旧任务不动 UI，否则会把新任务刚显示的进度条闪没
+                if (parseJob === coroutineContext[Job]) {
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        parseStage = "",
+                        parseProgress = 0
+                    )
+                }
+                throw e
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(isLoading = false)
+                setError(e.toUserFriendlyMessage(), ErrorKind.RESULT)
+            }
+        }
+    }
+
+    /**
+     * 取文件的真实显示名。
+     * Uri.lastPathSegment 在"下载/最近文件"这类提供方下会返回带内部路径的串（如 …/providers/downloads/all/12.txt），
+     * 名字不可读，所以查 DISPLAY_NAME 列
+     */
+    private fun displayNameOf(uri: Uri): String {
+        val context = getApplication<Application>()
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { return it }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: bi("未命名文档.txt", "Untitled.txt")
+    }
+
+    /** 去掉扩展名的文件主名，用于会话标题 */
+    private fun baseNameOf(fileName: String): String = fileName.substringBeforeLast('.')
+
+    /**
+     * 更新练习范围选择
+     */
+    fun updatePracticeRange(lessonIds: Set<Long>) {
+        selectedLessonIds = lessonIds
+        // 同步到 UI 状态，否则选择器读到的 uiState.selectedLessonIds 永远为空，表现为"选不上"
+        _uiState.value = _uiState.value.copy(selectedLessonIds = lessonIds)
+    }
+
+    /**
+     * 发送消息
+     */
+    fun sendMessage(userInput: String) {
+        if (userInput.isBlank()) return
+        // 发起新请求前先清掉上一条报错：否则断网恢复后红字一直挂着，看着像还在断网
+        dismissError()
+        // 没配 Key 直接提示，不发网络请求、不产生假回复、不触发自动朗读扣费
+        if (AppSettings.apiKey.isBlank()) {
+            setError(
+                bi(
+                    "尚未配置 AI 对话密钥，请到「设置」填写后再试",
+                    "AI chat key not set. Add it in Settings and try again."
+                ),
+                ErrorKind.ACTION
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            // 无会话时自动创建（自由对话练习可在未上传文档时直接聊天）
+            val conversationId = currentConversationId ?: run {
+                val id = db.conversationDao().insert(
+                    Conversation(
+                        title = bi("自由对话", "Free chat"),
+                        language = AppSettings.practiceLanguage.id
+                    )
+                )
+                currentConversationId = id
+                id
+            }
+
+            _uiState.value = _uiState.value.copy(isLoading = true)
+
+            try {
+                // 保存用户消息
+                db.messageDao().insert(
+                    Message(
+                        conversationId = conversationId,
+                        role = "user",
+                        content = userInput
+                    )
+                )
+
+                // 立即刷新消息列表，让用户气泡马上显示（不等 AI 回复）
+                _uiState.value = _uiState.value.copy(
+                    messages = db.messageDao().getByConversationIdSync(conversationId),
+                    currentConversationId = conversationId
+                )
+
+                // 自由对话练习不受文档限制，跳过文档检索；其余模式组装文档上下文
+                // 没上传文档时（含角色扮演/讨论模式）一律按自由对话处理，否则提示词会引用空文档
+                val hasDocument = currentDocumentId != null
+                val fixedContext = if (practiceMode == "free" || !hasDocument) {
+                    ""
+                } else {
+                    // 范围限定检索
+                    val searchChunks = if (selectedLessonIds.isEmpty()) {
+                        allChunks
+                    } else {
+                        allChunks.filter { chunk ->
+                            allLessons.any { lesson ->
+                                lesson.id in selectedLessonIds && lesson.id == getLessonIdForChunk(chunk)
+                            }
+                        }
+                    }
+
+                    val relevantChunks = TextSearcher.search(userInput, searchChunks, topN = 3)
+                    val contextText = relevantChunks.joinToString("\n\n") { it.content }
+
+                    // 上下文组装：练习范围 + 跟读句 + Top3 片段（不可丢弃）
+                    val rangeText = if (selectedLessonIds.isEmpty()) {
+                        val docName = _uiState.value.uploadedFileName
+                            ?.replace(Regex("(?i)\\.txt$"), "")
+                            ?.takeIf { it.isNotBlank() }
+                        if (docName != null) "全文档（$docName）" else "全文档"
+                    } else {
+                        allLessons.filter { it.id in selectedLessonIds }.joinToString(", ") { it.title }
+                    }
+                    buildString {
+                        appendLine("当前练习范围：$rangeText")
+                        currentPracticeSentence?.let { appendLine("当前跟读句：$it") }
+                        appendLine("文档片段（Top3）：")
+                        append(contextText)
+                    }
+                }
+
+                // system prompt 组装：整套文案按练习语言取，切练习语言就是换一个 PromptSet
+                val prompts = PromptSet(_uiState.value.practiceLanguage)
+                val linePrompt = prompts.role(_uiState.value.conversationMode)
+                val scopeRule = prompts.scope(practiceMode, hasDocument)
+                val difficultyPrompt = prompts.difficulty(AppSettings.difficulty)
+                // 入门阶段被连续纠错最容易直接不练了，所以入门固定走宽松，不看用户的严格度选择（设置页问号说明同口径）
+                val strictnessKey = if (AppSettings.difficulty == Constants.DIFFICULTY_BEGINNER) {
+                    AppSettings.STRICTNESS_LENIENT
+                } else {
+                    AppSettings.correctionStrictness
+                }
+                val strictnessPrompt = prompts.strictness(strictnessKey)
+                // 语言规则必须显式告诉模型当前是「纯目标语言」还是「母语辅助」，否则约束无效
+                val languageRule = prompts.languageRule(_uiState.value.explanationMode)
+                val currentDate = java.time.LocalDate.now()
+                    .format(java.time.format.DateTimeFormatter.ofPattern("MMMM d, yyyy, EEEE", java.util.Locale.ENGLISH))
+                val systemPrompt = buildString {
+                    appendLine(prompts.base)
+                    appendLine()
+                    // 模型自身不知道"今天"，不注入日期就无法回答日期/年份类问题
+                    appendLine("Current date (for any date/year question): $currentDate.")
+                    appendLine()
+                    // 切人设/模式后仍保留历史：显式让模型忽略历史里的旧角色/旧场景，只按当前设定回复
+                    appendLine("Priority note: Always follow the current persona and practice-mode settings given in this prompt. Treat the persona, tone, scene and topic-steering in earlier conversation turns as outdated — do not continue or mimic them. If the history conflicts with the current settings, the current settings always win.")
+                    appendLine()
+                    appendLine(languageRule)
+                    appendLine()
+                    appendLine(linePrompt)
+                    appendLine()
+                    // 回复要朗读：缩写会被逐字母读出，所以禁止缩写（排在语气/人设之后，可覆盖朋友模式的缩写偏好）
+                    appendLine(prompts.abbreviations)
+                    appendLine()
+                    appendLine(scopeRule)
+                    appendLine()
+                    appendLine(difficultyPrompt)
+                    appendLine()
+                    append(strictnessPrompt)
+                }
+
+                // 对话轮次：通话 6 轮 / 聊天 10 轮；超 6000 token 从最早轮次丢弃
+                val maxRounds = if (isVoiceMode) {
+                    Constants.CONVERSATION_ROUNDS_VOICE
+                } else {
+                    Constants.CONVERSATION_ROUNDS_CHAT
+                }
+                var rounds = conversationHistory.takeLast(maxRounds)
+
+                fun estimateTokens(text: String): Int = text.length / 4
+
+                val fixedTokens = estimateTokens(systemPrompt) +
+                    estimateTokens(fixedContext) +
+                    estimateTokens(userInput)
+                var historyTokens = rounds.sumOf { estimateTokens(it.first) + estimateTokens(it.second) }
+
+                while (rounds.isNotEmpty() && fixedTokens + historyTokens > Constants.MAX_INPUT_TOKENS) {
+                    rounds = rounds.drop(1)
+                    historyTokens = rounds.sumOf { estimateTokens(it.first) + estimateTokens(it.second) }
+                }
+
+                // 构建 LLM 请求（自由对话模式不拼接文档上下文）
+                val llmMessages = mutableListOf<LlmMessage>()
+                llmMessages.add(
+                    LlmMessage(
+                        role = "system",
+                        content = if (fixedContext.isBlank()) {
+                            systemPrompt
+                        } else {
+                            systemPrompt + "\n\n" + fixedContext
+                        }
+                    )
+                )
+                rounds.forEach { (userText, assistantText) ->
+                    llmMessages.add(LlmMessage(role = "user", content = userText))
+                    llmMessages.add(LlmMessage(role = "assistant", content = assistantText))
+                }
+                llmMessages.add(LlmMessage(role = "user", content = userInput))
+
+                val request = LlmRequest(
+                    messages = llmMessages,
+                    model = Constants.DEEPSEEK_CHAT_MODEL
+                )
+
+                // 调用 LLM（按当前设置动态选择 Provider）
+                val llmProvider = getLlmProvider()
+                val response = llmProvider.chat(request)
+                val assistantMessage = response.choices.firstOrNull()?.message?.content ?: bi(
+                    "没有收到 AI 回复，请重试。",
+                    "No reply received. Please try again."
+                )
+
+                // 更新对话历史
+                conversationHistory = conversationHistory + (userInput to assistantMessage)
+
+                // 保存 AI 消息
+                db.messageDao().insert(
+                    Message(
+                        conversationId = conversationId,
+                        role = "assistant",
+                        content = assistantMessage
+                    )
+                )
+
+                // 刷新会话活跃时间，供"会话历史"按最近使用排序
+                db.conversationDao().updateTimestamp(conversationId, System.currentTimeMillis())
+
+                // 记录使用情况（无 usage 不崩溃、不记录、写日志、不阻断对话）
+                val usage = response.usage
+                if (usage != null) {
+                    db.usageRecordDao().insert(
+                        UsageRecord(
+                            type = "llm",
+                            provider = llmProvider.getProviderName(),
+                            model = response.model,
+                            inputTokens = usage.promptTokens,
+                            outputTokens = usage.completionTokens,
+                            success = true
+                        )
+                    )
+                    // 今日 token 与费用（设置页 / 统计页展示），只记 DeepSeek 的成功调用
+                    AppSettings.addLlmUsage(
+                        promptTokens = usage.promptTokens,
+                        cacheHitTokens = usage.promptCacheHitTokens,
+                        cacheMissTokens = usage.promptCacheMissTokens,
+                        outputTokens = usage.completionTokens
+                    )
+                } else {
+                    LogUtils.w("ChatViewModel", "LLM 响应无 usage，跳过用量记录")
+                }
+
+                // 更新 UI
+                val messages = db.messageDao().getByConversationIdSync(conversationId)
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    messages = messages,
+                    error = null,
+                    errorKind = ErrorKind.TRANSIENT
+                )
+
+                // AI 自动朗读（可在设置中关闭）：
+                // 离线引擎不按字符计费——整条回复照读，引号示范句在原文位置顺读；
+                // 云端按字符计费——默认只念双引号里的示范句，一句比整条便宜数倍，
+                // 设置里改成「整条回复」才整条念
+                if (AppSettings.autoSpeak) {
+                    // 先停掉仍停在暂停位置的上一轮，云端引擎的互斥锁才不会被占着
+                    ttsProvider.stop()
+                    val textToSpeak = when {
+                        !isCloudTtsActive() -> assistantMessage
+                        AppSettings.cloudAutoSpeakFullReply -> assistantMessage
+                        else -> extractQuotedSpeech(assistantMessage) ?: assistantMessage
+                    }
+                    speakAndReport(textToSpeak, visualMessage = assistantMessage)
+                }
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(isLoading = false)
+                setError(e.toUserFriendlyMessage(), errorKindOf(e))
+            }
+        }
+    }
+
+    /**
+     * 获取 Chunk 对应的 Lesson ID
+     */
+    private fun getLessonIdForChunk(chunk: Chunk): Long {
+        return chunk.lessonId
+    }
+
+    /**
+     * 手动朗读指定文本
+     * speakingMessage 仅用于气泡播放态视觉（喇叭→暂停+光晕），不影响朗读业务逻辑
+     */
+    fun speakText(text: String) {
+        // 先停掉上一轮：云端引擎的 speak() 用互斥锁串行化，
+        // 若上一轮还停在暂停状态，新朗读会一直等锁
+        ttsProvider.stop()
+        viewModelScope.launch { speakAndReport(text) }
+    }
+
+    /**
+     * 朗读一条消息，并把云端失败原因交给 UI 弹窗（重试/切离线/知道了）
+     * 失败不抛异常：提供者内部消化，这里只取原因
+     * visualMessage 决定点亮哪个气泡——自动朗读只念引号那句时，气泡里存的仍是完整回复
+     */
+    private suspend fun speakAndReport(text: String, visualMessage: String = text) {
+        _uiState.value = _uiState.value.copy(
+            speakingMessage = visualMessage,
+            speakingSource = speakingSourceLabel(),
+            speakingPaused = false,
+            ttsError = null,
+            ttsErrorText = null
+        )
+        try {
+            ttsProvider.speak(text)
+            val error = ttsProvider.takeLastError()
+            if (error != null) {
+                _uiState.value = _uiState.value.copy(ttsError = error, ttsErrorText = text)
+            }
+        } finally {
+            if (_uiState.value.speakingMessage == visualMessage) {
+                _uiState.value = _uiState.value.copy(
+                    speakingMessage = null,
+                    speakingSource = null,
+                    speakingPaused = false
+                )
+            }
+        }
+    }
+
+    private val quotedSpeech = Regex("""["“]([^"“”]+)["”]""")
+
+    /**
+     * 取回复里双引号内的示范句（AI 给出的正确说法）；没有引号返回 null，由调用方退回整条朗读
+     * 先把整条回复外层的引号剥掉：三种人设的提示词里都写着「你回 "……"」，
+     * 模型有时会照着把整条回复也套进引号，不剥就会把接话碎片当成示范句
+     * 仍有多个候选时取最长的一段
+     */
+    private fun extractQuotedSpeech(text: String): String? {
+        val body = text.trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("“", "”")
+        return quotedSpeech.findAll(body)
+            .maxByOrNull { it.groupValues[1].length }
+            ?.groupValues?.get(1)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    /** 是否正在用按字符计费的云端引擎（配了 Key 且档位选了云端） */
+    private fun isCloudTtsActive(): Boolean {
+        val hasKey = AppSettings.cosyVoiceApiKey.isNotBlank()
+        val engine = AppSettings.ttsEngine
+        return hasKey && (engine == Constants.TTS_ENGINE_MINIMAX || engine == Constants.TTS_ENGINE_COSYVOICE)
+    }
+
+    /** 朗读来源提示：引擎档位 + 陪练角色，全部用人话，不出现品牌名和音色 ID */
+    private fun speakingSourceLabel(): String {
+        val engine = when {
+            !isCloudTtsActive() -> if (ttsProvider.getProviderName() == "SystemTTS") {
+                bi("系统", "System")
+            } else {
+                bi("离线", "Offline")
+            }
+            AppSettings.ttsEngine == Constants.TTS_ENGINE_MINIMAX -> bi("云端·情感", "Cloud · Expressive")
+            else -> bi("云端·标准", "Cloud · Standard")
+        }
+        val role = when (AppSettings.conversationMode) {
+            Constants.CONV_MODE_CLASSMATE -> bi("同学", "Classmate")
+            Constants.CONV_MODE_FRIEND -> bi("朋友", "Friend")
+            else -> bi("老师", "Teacher")
+        }
+        return "$engine·$role"
+    }
+
+    /** 云端朗读失败弹窗：用同一条消息再读一次 */
+    fun retryTts() {
+        val text = _uiState.value.ttsErrorText ?: return
+        viewModelScope.launch { speakAndReport(text) }
+    }
+
+    /** 云端朗读失败弹窗：切回离线引擎并立刻重读这条（模型未下载时落到系统语音） */
+    fun switchToOfflineAndRetry() {
+        AppSettings.ttsEngine = Constants.TTS_ENGINE_OFFLINE
+        TtsManager.refreshProvider()
+        updateTtsStatus()
+        retryTts()
+    }
+
+    /** 云端朗读失败弹窗：只关弹窗，不做任何事 */
+    fun dismissTtsError() {
+        _uiState.value = _uiState.value.copy(ttsError = null, ttsErrorText = null)
+    }
+
+    /**
+     * 暂停当前朗读（气泡播放态点暂停时调用）：停在当前位置，再点播放从这里继续
+     * 系统 TTS 兜底不支持暂停，按原来的"停止"处理
+     */
+    fun pauseSpeaking() {
+        if (_uiState.value.speakingMessage == null) return
+        if (!ttsProvider.supportsPause()) {
+            stopSpeaking()
+            return
+        }
+        ttsProvider.pause()
+        _uiState.value = _uiState.value.copy(speakingPaused = true)
+    }
+
+    /** 从暂停处继续朗读 */
+    fun resumeSpeaking() {
+        if (_uiState.value.speakingMessage == null) return
+        ttsProvider.resume()
+        _uiState.value = _uiState.value.copy(speakingPaused = false)
+    }
+
+    /**
+     * 停止当前朗读（气泡播放态点暂停时调用）
+     */
+    fun stopSpeaking() {
+        ttsProvider.stop()
+        _uiState.value = _uiState.value.copy(
+            speakingMessage = null,
+            speakingSource = null,
+            speakingPaused = false
+        )
+    }
+
+    /**
+     * 更新 TTS 状态
+     */
+    private fun updateTtsStatus() {
+        _uiState.value = _uiState.value.copy(
+            ttsStatus = ttsProvider.getInitStatus(),
+            ttsStatusMessage = ttsProvider.getInitStatusMessage()
+        )
+    }
+
+    /**
+     * 取消解析：真的取消任务，并让 DocumentProcessor 清掉这条文档记录
+     */
+    fun cancelParsing() {
+        parseJob?.cancel()
+    }
+
+    /**
+     * 开始语音输入（按住说话）
+     * 每次按住前实时校验录音权限
+     * 识别器在主线程同步启动，保证松手时 stopListening 一定生效
+     */
+    fun startVoiceInput() {
+        val context = getApplication<Application>()
+
+        // 实时权限校验
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.RECORD_AUDIO
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            _uiState.value = _uiState.value.copy(showPermissionDialog = true)
+            return
+        }
+
+        // 暂停 TTS 播放，避免干扰识别
+        ttsProvider.stop()
+
+        _uiState.value = _uiState.value.copy(
+            isSttListening = true,
+            sttPartialText = null,
+            recordingAmplitude = 0
+        )
+        dismissError()
+
+        // 识别固定英文：混合模式只影响 AI 回复语言，用户说的仍是英语；
+        // 用 zh-CN 识别器会把英文按中文近音解码，识别结果不可用
+        val started = sttEngine.beginListening(Constants.STT_LANGUAGE_EN)
+        if (!started) {
+            _uiState.value = _uiState.value.copy(isSttListening = false, sttPartialText = null)
+            return
+        }
+
+        // 协程等待本轮识别结果
+        viewModelScope.launch {
+            val text = normalizeSttText(sttEngine.awaitResult())
+
+            _uiState.value = _uiState.value.copy(
+                isSttListening = false,
+                sttPartialText = null,
+                recordingAmplitude = 0,
+                sttRecognizedText = text.ifBlank { null }
+            )
+        }
+    }
+
+    /**
+     * 规范化 STT 识别文本（系统识别引擎常返回全小写）
+     * 1. 句首字母大写（含句号/问号/感叹号后的首字母）
+     * 2. 英文单词 "I"（含 I'm / I'll 等缩写）大写
+     */
+    private fun normalizeSttText(text: String): String {
+        if (text.isBlank()) return text
+
+        var result = text.trim()
+
+        // 句首及 . ! ? 之后的首字母大写
+        result = result.replace(Regex("(^|[.!?]\\s+)([a-z])")) { match ->
+            match.groupValues[1] + match.groupValues[2].uppercase()
+        }
+
+        // 独立的 i 大写（\b 为单词边界，hi 里的 i 不受影响；i'm 会变成 I'm）
+        result = result.replace(Regex("\\bi\\b"), "I")
+        result = result.replace(Regex("\\bi(?=')"), "I")
+
+        return result
+    }
+
+    /**
+     * 停止语音输入（松手 → 出最终结果并发送）
+     */
+    fun stopVoiceInput() {
+        sttEngine.stopListening()
+    }
+
+    /**
+     * 取消语音输入（按住时上滑再松手 → 丢弃本轮识别，不发送）
+     */
+    fun cancelVoiceInput() {
+        sttEngine.cancelRecognition()
+        _uiState.value = _uiState.value.copy(
+            isSttListening = false,
+            sttPartialText = null,
+            sttRecognizedText = null,
+            recordingAmplitude = 0
+        )
+    }
+
+    /**
+     * 消费 STT 识别文本（填入输入框后清空状态）
+     */
+    fun consumeSttText() {
+        _uiState.value = _uiState.value.copy(sttRecognizedText = null)
+    }
+
+    /**
+     * 隐藏权限引导对话框
+     */
+    fun hidePermissionDialog() {
+        _uiState.value = _uiState.value.copy(showPermissionDialog = false)
+    }
+
+    /**
+     * 用户在系统授权弹窗里点了拒绝：展示"去设置"引导
+     */
+    fun showPermissionDeniedDialog() {
+        _uiState.value = _uiState.value.copy(showPermissionDialog = true)
+    }
+
+    /**
+     * 切换练习语言（抽屉「练习语言」）。和切角色一样不新建会话、不清历史，
+     * 新的提示词组和朗读音色从下一条回复起生效；
+     * 课文则必须跟着换——另一种语言的课文不能继续进提示词
+     */
+    fun setPracticeLanguage(language: PracticeLanguage) {
+        if (_uiState.value.practiceLanguage == language) return
+        applyPracticeLanguage(language)
+        viewModelScope.launch { syncDocumentWithLanguage() }
+    }
+
+    /** 只落语言本身：设置项、朗读路由、离线模型清单、文档库分组 */
+    private fun applyPracticeLanguage(language: PracticeLanguage) {
+        AppSettings.practiceLanguage = language
+        // 离线清单按语言取：练中文要额外下 dict/ 和 espeak-ng-data/，
+        // 老用户只下过英文那 8 个文件时这里会判为未就绪，设置页出现"继续下载"入口
+        val downloader = TtsManager.getDownloader()
+        TtsManager.refreshProvider()
+        _uiState.value = _uiState.value.copy(
+            practiceLanguage = language,
+            ttsModelReady = downloader.isModelReady(),
+            modelDownloadedBytes = downloader.getDownloadedBytes(),
+            modelTotalBytes = downloader.getTotalBytes()
+        )
+        applyDocumentLanguageFilter()
+    }
+
+    private fun fitsCurrentLanguage(document: Document): Boolean =
+        document.language.isBlank() || document.language == _uiState.value.practiceLanguage.id
+
+    /**
+     * 换语言后重新挂接课文：挂这种语言"上次用的那篇"，没有就退回自由对话。
+     * 历史消息保留，但练习范围和跟读句属于旧课文，必须清掉
+     */
+    private suspend fun syncDocumentWithLanguage() {
+        val current = currentDocumentId?.let { db.documentDao().getById(it) }
+        if (current != null && fitsCurrentLanguage(current)) return
+        val lastId = AppSettings.lastDocumentId
+        val target = if (lastId != -1L) {
+            db.documentDao().getById(lastId)?.takeIf { fitsCurrentLanguage(it) }
+        } else null
+        when {
+            target != null -> attachDocument(target)
+            current != null -> detachDocument()
+        }
+    }
+
+    /** 挂上课文：读课/句块，清掉上一篇课文的练习范围，不新建会话 */
+    private suspend fun attachDocument(document: Document) {
+        currentDocumentId = document.id
+        AppSettings.lastDocumentId = document.id
+        allLessons = db.lessonDao().getByDocumentIdSync(document.id)
+        allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
+        selectedLessonIds = emptySet()
+        currentPracticeSentence = null
+        _uiState.value = _uiState.value.copy(
+            uploadedFileName = document.fileName,
+            lessons = allLessons,
+            currentPracticeSentence = null,
+            selectedLessonIds = emptySet()
+        )
+    }
+
+    /** 卸下课文（当前语言还没有可用的课文时）：历史留着，之后按自由对话规则回复 */
+    private fun detachDocument() {
+        currentDocumentId = null
+        AppSettings.lastDocumentId = -1L
+        allLessons = emptyList()
+        allChunks = emptyList()
+        selectedLessonIds = emptySet()
+        currentPracticeSentence = null
+        _uiState.value = _uiState.value.copy(
+            uploadedFileName = null,
+            lessons = emptyList(),
+            currentPracticeSentence = null,
+            selectedLessonIds = emptySet()
+        )
+    }
+
+    /**
+     * 显式设置讲解方式（顶栏语言胶囊下拉选择调用）
+     * TARGET_ONLY=只用目标语言，NATIVE_ASSISTED=目标语言为主、母语做简短说明
+     */
+    fun setExplanationMode(mode: ExplanationMode) {
+        AppSettings.explanationMode = mode
+        _uiState.value = _uiState.value.copy(explanationMode = mode)
+    }
+
+    /**
+     * 开始跟读录音（AudioRecord PCM）
+     */
+    fun startShadowRecording() {
+        val context = getApplication<Application>()
+
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.RECORD_AUDIO
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            _uiState.value = _uiState.value.copy(showPermissionDialog = true)
+            return
+        }
+
+        // ① 暂停 TTS ② 释放 TTS 焦点（AudioRecorder 内部 abandon）③ 请求录音焦点
+        ttsProvider.stop()
+
+        _uiState.value = _uiState.value.copy(isRecording = true)
+        dismissError()
+        audioRecorder.startRecording()
+    }
+
+    /**
+     * 停止跟读录音
+     */
+    fun stopShadowRecording() {
+        audioRecorder.stopRecording()
+        _uiState.value = _uiState.value.copy(isRecording = false)
+    }
+
+    /**
+     * 停止 TTS
+     */
+    fun stopTts() {
+        ttsProvider.stop()
+    }
+
+    /**
+     * 提交 STT 识别文本（通话模式直接发送）
+     */
+    fun submitSttText() {
+        val text = _uiState.value.sttRecognizedText
+        if (!text.isNullOrBlank()) {
+            sendMessage(text)
+            _uiState.value = _uiState.value.copy(sttRecognizedText = null)
+        }
+    }
+
+    /**
+     * 设置跟读句
+     */
+    fun setPracticeSentence(sentence: String) {
+        currentPracticeSentence = sentence
+        _uiState.value = _uiState.value.copy(currentPracticeSentence = sentence)
+    }
+
+    /**
+     * 清除跟读句
+     */
+    fun clearPracticeSentence() {
+        currentPracticeSentence = null
+        _uiState.value = _uiState.value.copy(currentPracticeSentence = null)
+    }
+
+    /**
+     * 新建对话
+     */
+    fun newConversation() {
+        currentConversationId = null
+        // 文档关联一起清掉：否则文档库里的"当前"标记会停在已经不在聊天里的旧文档上
+        currentDocumentId = null
+        conversationHistory = emptyList()
+        // 界面清空文档后，持久化的文档关联也要清掉，避免重启后恢复到已删除的文档
+        AppSettings.lastDocumentId = -1L
+        _uiState.value = _uiState.value.copy(
+            messages = emptyList(),
+            currentConversationId = null,
+            uploadedFileName = null,
+            lessons = emptyList(),
+            currentPracticeSentence = null,
+            selectedLessonIds = emptySet()
+        )
+        selectedLessonIds = emptySet()
+        allLessons = emptyList()
+        allChunks = emptyList()
+        currentPracticeSentence = null
+    }
+
+    /**
+     * 显示会话历史
+     */
+    fun showConversationHistory() {
+        _uiState.value = _uiState.value.copy(showConversationHistory = true)
+    }
+
+    /**
+     * 隐藏会话历史
+     */
+    fun hideConversationHistory() {
+        _uiState.value = _uiState.value.copy(showConversationHistory = false)
+    }
+
+    /**
+     * 显示练习统计：先算好统计再弹出——弹层滑入一半时内容从「统计中…」换成整表、高度突变会显得卡
+     */
+    fun showStatistics() {
+        if (_uiState.value.showStatistics) return
+        viewModelScope.launch {
+            val stats = PracticeStatsLoader.load(db, _uiState.value.practiceLanguage)
+            _uiState.value = _uiState.value.copy(
+                showStatistics = true,
+                statistics = stats,
+                deepSeekBalance = if (AppSettings.apiKey.isBlank()) bi("未配置", "Not set") else null,
+                deepSeekBalanceFailed = false
+            )
+            // DeepSeek 余额：已配置就去查官方接口（失败降级显示）
+            if (AppSettings.apiKey.isBlank()) return@launch
+            val result = runCatching { DeepSeekBalance.query() }.getOrNull()
+            if (!_uiState.value.showStatistics) return@launch
+            _uiState.value = _uiState.value.copy(
+                deepSeekBalance = result?.let { formatBalance(it) },
+                deepSeekBalanceFailed = result == null
+            )
+        }
+    }
+
+    private fun formatBalance(b: DeepSeekBalance.Balance): String = when (b.currency) {
+        "CNY" -> "¥${b.total}"
+        "USD" -> "\$${b.total}"
+        else -> "${b.total} ${b.currency}"
+    }
+
+    fun hideStatistics() {
+        // 不清 statistics：关弹层时内容树若重建，整个统计页会在收起动画里重组合；
+        // 下次打开会重新算新数据并覆盖，留着不影响正确性
+        _uiState.value = _uiState.value.copy(showStatistics = false)
+    }
+
+    /**
+     * 切换到某个历史会话：加载其消息并作为当前对话继续
+     */
+    fun selectConversation(id: Long) {
+        viewModelScope.launch {
+            currentConversationId = id
+            val messages = db.messageDao().getByConversationIdSync(id)
+            conversationHistory = buildConversationPairs(messages)
+            _uiState.value = _uiState.value.copy(
+                messages = messages,
+                currentConversationId = id,
+                showConversationHistory = false
+            )
+        }
+    }
+
+    /**
+     * 删除某个会话（级联删除其消息）；若删的是当前会话则回到空对话
+     */
+    fun deleteConversation(id: Long) {
+        viewModelScope.launch {
+            db.conversationDao().deleteById(id)
+            if (currentConversationId == id) {
+                currentConversationId = null
+                conversationHistory = emptyList()
+                _uiState.value = _uiState.value.copy(
+                    messages = emptyList(),
+                    currentConversationId = null
+                )
+            }
+        }
+    }
+
+    /**
+     * 由消息列表重建 (user, assistant) 上下文对
+     */
+    private fun buildConversationPairs(messages: List<Message>): List<Pair<String, String>> {
+        val pairs = mutableListOf<Pair<String, String>>()
+        var lastUser: String? = null
+        for (m in messages) {
+            when (m.role) {
+                "user" -> lastUser = m.content
+                "assistant" -> {
+                    val u = lastUser
+                    if (u != null) {
+                        pairs.add(u to m.content)
+                        lastUser = null
+                    }
+                }
+            }
+        }
+        return pairs
+    }
+
+    /**
+     * 加载文档库：Room 流给全量，界面只展示当前练习语言那一侧
+     */
+    fun loadDocumentLibrary() {
+        viewModelScope.launch {
+            db.documentDao().getAll().collect { documents ->
+                allDocuments = documents
+                applyDocumentLanguageFilter()
+            }
+        }
+    }
+
+    /**
+     * 按练习语言过滤文档库。language 为空是回填还没跑完（或极老的行）的文档，
+     * 两侧都显示——课文凭空从列表里消失比混排更容易让用户以为数据丢了
+     */
+    private fun applyDocumentLanguageFilter() {
+        val language = _uiState.value.practiceLanguage.id
+        _uiState.value = _uiState.value.copy(
+            documents = allDocuments.filter { it.language == language || it.language.isBlank() }
+        )
+    }
+
+    fun loadLastConversation() {
+        // 启动时一次性恢复最近会话（不再持续抢占当前会话，避免与"切换历史"冲突）
+        viewModelScope.launch {
+            val list = db.conversationDao().getAll().first()
+            if (currentConversationId == null && list.isNotEmpty()) {
+                val lastConversation = list.maxByOrNull { it.updatedAt }
+                if (lastConversation != null) {
+                    currentConversationId = lastConversation.id
+                    val messages = db.messageDao().getByConversationIdSync(lastConversation.id)
+                    conversationHistory = buildConversationPairs(messages)
+                    _uiState.value = _uiState.value.copy(
+                        messages = messages,
+                        currentConversationId = lastConversation.id
+                    )
+                }
+            }
+        }
+        // 持续把会话列表同步到 state，供"会话历史"页显示
+        viewModelScope.launch {
+            db.conversationDao().getAll().collect { list ->
+                _uiState.value = _uiState.value.copy(conversations = list)
+            }
+        }
+
+        // 恢复上次的文档关联（重启后发送按钮依赖 uploadedFileName，不能丢）
+        viewModelScope.launch {
+            val lastDocId = AppSettings.lastDocumentId
+            if (lastDocId != -1L && currentDocumentId == null) {
+                val document = db.documentDao().getById(lastDocId)
+                if (document != null && fitsCurrentLanguage(document)) {
+                    attachDocument(document)
+                } else {
+                    // 文档已删除，或指的是另一种语言的课文：这条关联作废，别让它进当前提示词
+                    AppSettings.lastDocumentId = -1L
+                }
+            }
+        }
+    }
+
+    /**
+     * 批量删除文档（文档库多选删除）
+     */
+    fun deleteDocuments(documents: List<Document>) {
+        viewModelScope.launch {
+            try {
+                val context = getApplication<Application>()
+                documents.forEach { document ->
+                    db.documentDao().deleteById(document.id)
+                    // 只删数据库行会留下缓存副本，攒久了白占存储
+                    DocumentProcessor.deleteCachedCopy(context, document.filePath)
+                }
+                // 如果当前文档被删除，清空状态
+                if (documents.any { it.id == currentDocumentId }) {
+                    newConversation()
+                }
+            } catch (e: Exception) {
+                setError(
+                    bi("删除失败：${e.message}", "Delete failed: ${e.message}"),
+                    ErrorKind.RESULT
+                )
+            }
+        }
+    }
+
+    /**
+     * 清空所有数据（设置页）：文档、课程、分块、会话、消息、用量记录
+     */
+    fun clearAllData(onComplete: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                // clearAllTables 是阻塞调用且禁止在主线程执行，必须切到 IO
+                withContext(Dispatchers.IO) {
+                    db.clearAllTables()
+                    DocumentProcessor.clearUploadCache(getApplication())
+                }
+                newConversation()
+                onComplete()
+            } catch (e: Exception) {
+                setError(
+                    bi("清空数据失败：${e.message}", "Failed to clear data: ${e.message}"),
+                    ErrorKind.RESULT
+                )
+            }
+        }
+    }
+
+    /**
+     * 切换文档
+     */
+    fun switchDocument(document: Document) {
+        viewModelScope.launch {
+            try {
+                currentDocumentId = document.id
+                AppSettings.lastDocumentId = document.id
+                allLessons = db.lessonDao().getByDocumentIdSync(document.id)
+                allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
+
+                // 创建新会话
+                val conversationId = db.conversationDao().insert(
+                    Conversation(
+                        title = bi(
+                            "与 ${baseNameOf(document.fileName)} 对话",
+                            "Chat about ${baseNameOf(document.fileName)}"
+                        ),
+                        lessonId = allLessons.firstOrNull()?.id,
+                        language = AppSettings.practiceLanguage.id
+                    )
+                )
+                currentConversationId = conversationId
+
+                _uiState.value = _uiState.value.copy(
+                    uploadedFileName = document.fileName,
+                    lessons = allLessons,
+                    messages = emptyList(),
+                    currentPracticeSentence = null,
+                    selectedLessonIds = emptySet()
+                )
+                selectedLessonIds = emptySet()
+                conversationHistory = emptyList()
+            } catch (e: Exception) {
+                setError(
+                    bi("切换文档失败：${e.message}", "Failed to switch document: ${e.message}"),
+                    ErrorKind.RESULT
+                )
+            }
+        }
+    }
+
+    /**
+     * 设置练习模式
+     */
+    fun setPracticeMode(mode: String) {
+        if (mode == practiceMode) return
+        practiceMode = mode
+        // 持久化：重启后发送按钮的启用条件依赖练习模式，不能丢
+        AppSettings.practiceMode = mode
+        // 只切换练习模式，不新建对话：保留当前历史，下一条消息起按新范围规则回复
+        _uiState.value = _uiState.value.copy(practiceMode = mode)
+    }
+
+    fun setConversationMode(mode: String) {
+        // 持久化陪练角色，TTS 按模式选择音色（重启后恢复）
+        AppSettings.conversationMode = mode
+        _uiState.value = _uiState.value.copy(conversationMode = mode)
+    }
+
+    // ============================================
+    // Kokoro 模型下载管理（引导页/设置页共用）
+    // ============================================
+
+    /**
+     * 开始下载 Kokoro 模型（仅 Wi-Fi、断点续传，规则7）
+     */
+    fun startModelDownload() {
+        if (_uiState.value.isModelDownloading) return
+        _uiState.value = _uiState.value.copy(
+            isModelDownloading = true,
+            modelDownloadError = null
+        )
+        viewModelScope.launch {
+            TtsManager.getDownloader().download()
+        }
+    }
+
+    /**
+     * 取消下载（已下载部分保留，下次断点续传）
+     */
+    fun cancelModelDownload() {
+        TtsManager.getDownloader().cancel()
+        _uiState.value = _uiState.value.copy(isModelDownloading = false)
+    }
+
+    /**
+     * 跳过引导页（规则7：跳过则本地 TTS 不可用，降级系统 TTS）
+     */
+    fun skipTtsSetup() {
+        AppSettings.ttsSetupDone = true
+        _uiState.value = _uiState.value.copy(showTtsSetup = false)
+    }
+
+    /**
+     * 删除已下载的 Kokoro 模型（设置页），并释放 Kokoro 实例回退系统 TTS
+     */
+    fun deleteTtsModel() {
+        TtsManager.releaseKokoro()
+        TtsManager.getDownloader().deleteModel()
+        // 删除后回退到系统 TTS（降级）
+        TtsManager.refreshProvider()
+        _uiState.value = _uiState.value.copy(
+            ttsModelReady = false,
+            modelDownloadedBytes = 0
+        )
+    }
+
+    fun toggleVoiceMode() {
+        isVoiceMode = !isVoiceMode
+        _uiState.value = _uiState.value.copy(isVoiceMode = isVoiceMode)
+    }
+
+    /**
+     * 显示文档库
+     */
+    fun showDocumentLibrary() {
+        _uiState.value = _uiState.value.copy(showDocumentLibrary = true)
+    }
+
+    /**
+     * 隐藏文档库
+     */
+    fun hideDocumentLibrary() {
+        _uiState.value = _uiState.value.copy(showDocumentLibrary = false)
+    }
+
+    /**
+     * 统一报错入口。瞬时报错会自动淡出，其余类型留在界面上直到用户关闭。
+     * 调用方若同时还要改别的状态，先 copy 别的字段再调这里（这里只做 error/errorKind）
+     */
+    private fun setError(message: String?, kind: ErrorKind = ErrorKind.TRANSIENT) {
+        errorHideJob?.cancel()
+        errorHideJob = null
+        _uiState.value = _uiState.value.copy(error = message, errorKind = kind)
+        if (message != null && kind == ErrorKind.TRANSIENT) {
+            errorHideJob = viewModelScope.launch {
+                delay(Constants.TRANSIENT_ERROR_AUTO_HIDE_MS)
+                if (_uiState.value.error == message) {
+                    _uiState.value = _uiState.value.copy(
+                        error = null,
+                        errorKind = ErrorKind.TRANSIENT
+                    )
+                }
+            }
+        }
+    }
+
+    /** 红字右侧「关闭」/ 重新发起请求时的清场 */
+    fun dismissError() = setError(null)
+
+    /**
+     * 同一个 error 字段装着性质完全不同的失败，靠异常类型分流：
+     * 密钥/余额类要用户去设置页处理（常驻并给入口），429 和 5xx、连不上/超时是瞬时，
+     * 其余本地异常属于操作结果
+     */
+    private fun errorKindOf(e: Throwable): ErrorKind = when {
+        e is HttpException -> when (e.code()) {
+            401, 402, 403 -> ErrorKind.ACTION
+            429 -> ErrorKind.TRANSIENT
+            in 500..599 -> ErrorKind.TRANSIENT
+            else -> ErrorKind.RESULT
+        }
+
+        e is IOException -> ErrorKind.TRANSIENT
+        else -> ErrorKind.RESULT
+    }
+
+    /**
+     * 监听网络恢复：断网时留下的红字必须在网好了之后自己消失，
+     * 否则用户看到"连接超时"挂在已经能正常聊的界面上，以为还在断网
+     */
+    private fun registerNetworkListener() {
+        val cm = getApplication<Application>()
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                viewModelScope.launch {
+                    val state = _uiState.value
+                    if (state.error != null && state.errorKind == ErrorKind.TRANSIENT) {
+                        setError(
+                            bi("网络已恢复，可以重试", "Back online — send again"),
+                            ErrorKind.TRANSIENT
+                        )
+                    }
+                }
+            }
+        }
+        connectivityManager = cm
+        networkCallback = callback
+        try {
+            cm.registerNetworkCallback(NetworkRequest.Builder().build(), callback)
+        } catch (e: Exception) {
+            LogUtils.w("ChatViewModel", "注册网络监听失败: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkListener() {
+        val cm = connectivityManager ?: return
+        networkCallback?.let {
+            try {
+                cm.unregisterNetworkCallback(it)
+            } catch (_: Exception) {
+            }
+        }
+        connectivityManager = null
+        networkCallback = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        // 规则10：页面销毁时停止 TTS 播放并释放音频焦点
+        // Kokoro/系统朗读实例由 TtsManager 应用级缓存，此处只停止播放不销毁
+        unregisterMicRecordingListener()
+        unregisterNetworkListener()
+        errorHideJob?.cancel()
+        TtsManager.stop()
+        audioRecorder.release()
+        sttEngine.destroy()
+    }
+
+    /**
+     * 监听全局麦克风占用：系统输入法语音输入、其他 App 录音都会触发，
+     * 一旦有活动录音就停止当前朗读，避免 AI 声音盖过用户说话。
+     */
+    private fun registerMicRecordingListener() {
+        val am = getApplication<Application>()
+            .getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val callback = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+                if (configs.isNotEmpty()) {
+                    Handler(Looper.getMainLooper()).post { TtsManager.stop() }
+                }
+            }
+        }
+        audioManager = am
+        recordingCallback = callback
+        try {
+            am.registerAudioRecordingCallback(callback, Handler(Looper.getMainLooper()))
+        } catch (e: Exception) {
+            LogUtils.w("ChatViewModel", "注册录音监听失败: ${e.message}")
+        }
+    }
+
+    private fun unregisterMicRecordingListener() {
+        val am = audioManager ?: return
+        recordingCallback?.let {
+            try {
+                am.unregisterAudioRecordingCallback(it)
+            } catch (_: Exception) {
+            }
+        }
+        audioManager = null
+        recordingCallback = null
+    }
+}
+
+/**
+ * 主界面报错的性质，决定它怎么消失、带什么操作
+ *
+ * TRANSIENT 瞬时（断网、超时、429、5xx、录音识别失败）：自动淡出，网络恢复时提前清
+ * ACTION   要用户去处理（密钥无效、余额不足）：常驻，右侧给「去设置」入口
+ * RESULT   操作结果（解析/删除/切换文档失败）：常驻，只能手动关闭
+ */
+enum class ErrorKind { TRANSIENT, ACTION, RESULT }
+
+/**
+ * 聊天界面 UI 状态
+ */
+data class ChatUiState(
+    val isLoading: Boolean = false,
+    val uploadedFileName: String? = null,
+    val messages: List<Message> = emptyList(),
+    val speakingMessage: String? = null,
+    val speakingSource: String? = null,
+    val speakingPaused: Boolean = false,
+    val lessons: List<Lesson> = emptyList(),
+    val documents: List<Document> = emptyList(),
+    val ttsStatus: TtsInitStatus = TtsInitStatus.INITIALIZING,
+    val ttsStatusMessage: String = bi("TTS 初始化中...", "Starting TTS..."),
+    val error: String? = null,
+    val errorKind: ErrorKind = ErrorKind.TRANSIENT,
+    val ttsError: String? = null,        // 云端朗读失败原因（弹窗正文）
+    val ttsErrorText: String? = null,    // 失败的那条消息原文，供"重试/切离线"重读
+    val parseStage: String = "",
+    val parseProgress: Int = 0,
+    val selectedLessonIds: Set<Long> = emptySet(),
+    val showDocumentLibrary: Boolean = false,
+    val showConversationHistory: Boolean = false,
+    val showStatistics: Boolean = false,
+    val statistics: PracticeStats? = null,
+    val deepSeekBalance: String? = null,       // DeepSeek 余额展示文本；null=加载中/未取到
+    val deepSeekBalanceFailed: Boolean = false,
+    val conversations: List<Conversation> = emptyList(),
+    val currentConversationId: Long? = null,
+    val currentPracticeSentence: String? = null,
+    val isRecording: Boolean = false,
+    val recordingDuration: Long = 0,
+    val recordingAmplitude: Int = 0,
+    val sttRecognizedText: String? = null,
+    val sttPartialText: String? = null,          // 按住说话时的中间识别结果
+    val isSttListening: Boolean = false,
+    val showPermissionDialog: Boolean = false,
+    val practiceLanguage: PracticeLanguage = PracticeLanguage.EN,
+    val explanationMode: ExplanationMode = ExplanationMode.TARGET_ONLY,
+    val practiceMode: String = "conversation",
+    val conversationMode: String = Constants.CONV_MODE_TEACHER,
+    val isVoiceMode: Boolean = false,
+    // ===== Kokoro 模型下载与提示（批次6） =====
+    val showTtsSetup: Boolean = false,           // 首次启动显示 TTS 引导页
+    val ttsModelReady: Boolean = false,          // Kokoro 模型是否已完整下载
+    val isModelDownloading: Boolean = false,     // 是否正在下载模型
+    val modelDownloadedBytes: Long = 0,          // 已下载字节（真实进度）
+    val modelTotalBytes: Long = 0,               // 模型总字节
+    val modelDownloadingFile: String = "",       // 当前正在下载的文件名
+    val modelDownloadSpeed: Long = 0,            // 当前下载速度（字节/秒）
+    val modelDownloadError: String? = null,      // 下载错误信息
+)
