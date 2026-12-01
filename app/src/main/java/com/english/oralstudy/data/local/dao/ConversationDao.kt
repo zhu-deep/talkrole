@@ -72,6 +72,16 @@ interface ConversationDao {
     @Query("SELECT COUNT(*) FROM conversations WHERE progressIndex > 0 OR practiceTurn > 0")
     suspend fun countWithProgress(): Int
 
+    /** 英文排句规则变化只清英文书签，中文进度保持不动 */
+    @Query("UPDATE conversations SET progressIndex = 0, practiceTurn = 0 WHERE language = 'en'")
+    suspend fun resetProgressForEnglish()
+
+    @Query(
+        "SELECT COUNT(*) FROM conversations WHERE language = 'en' " +
+                "AND (progressIndex > 0 OR practiceTurn > 0)"
+    )
+    suspend fun countWithEnglishProgress(): Int
+
     /** 升级前的会话只有 lessonId：顺着课找回它所属的课文 */
     @Query(
         "UPDATE conversations SET documentId = " +

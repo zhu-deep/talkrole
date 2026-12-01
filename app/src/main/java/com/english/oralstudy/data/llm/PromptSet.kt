@@ -81,6 +81,10 @@ class PromptSet(private val language: PracticeLanguage) {
             if (isChinese) Constants.ZH_STRICTNESS_STANDARD_PROMPT else Constants.EN_STRICTNESS_STANDARD_PROMPT
     }
 
+    /** 回复顺序：纠错必须排在课文内容之前；中文暂不启用，返回空串 */
+    val replyOrder: String
+        get() = if (isChinese) "" else Constants.EN_REPLY_ORDER_RULE
+
     /** 教学单元规则：对话/讨论共用，材料是来源而不是朗读脚本 */
     fun unitRule(
         practiceMode: String,
@@ -128,6 +132,47 @@ class PromptSet(private val language: PracticeLanguage) {
             5. If the learner goes off-topic, clarify briefly and continue. If they struggle, offer a hint without answering for them.
         """.trimIndent()
     }
+
+    /**
+     * 英文课文对话的覆盖窗口规则：所有角色都必须把窗口里的每个练习点带到，
+     * 角色只决定语气，不决定覆盖量。编号与最后一条用户消息里的编号练习点对应。
+     */
+    fun englishCoverageRule(
+        conversationMode: String,
+        from: Int,
+        to: Int,
+        total: Int
+    ): String {
+        val roleRule = when (conversationMode) {
+            Constants.CONV_MODE_FRIEND ->
+                "Friend role: chat naturally about each point, share feelings or a small personal story, but still touch every point. Do not quiz the learner."
+            Constants.CONV_MODE_CLASSMATE ->
+                "Classmate role: react like a peer, share a guess or compare how you understood each point. Do not lecture."
+            else ->
+                "Teacher role: briefly explain each point and check understanding with one comprehension question."
+        }
+        val closing = if (to >= total) {
+            "\n8. This window reaches the end of the selected passages: after covering every point, give one short takeaway and end. Do not ask a new question."
+        } else {
+            ""
+        }
+        return """
+            Coverage rule (points $from-$to of $total):
+            Priority when instructions conflict: the correction-strictness block comes first, then the difficulty block, then covering this window, then the role's tone. If you cannot both cover every point and follow the first two, cover fewer points in order: never skip an uncovered point and never jump ahead to the next window.
+            1. The numbered practice window in the final user message is the only material for this reply. Cover every point you can, in order: respond to it, paraphrase it, or quote a key phrase from it. Never skip an uncovered point and never substitute a different scene or chapter.
+            2. Stay inside this window. Do not ask about or mention points before or after it, and do not mention chapter or lesson numbers.
+            3. For each point you do cover, write one short sentence of your own and quote a short key phrase from it (about 3–6 words, not the whole sentence) in double quotes so coverage can be checked. Do not pack several points into one sentence, and do not read the points aloud like a script.
+            4. Ask at most one question, about the newest point you covered. Never repeat a question already asked, and never re-ask a point the learner has already answered.
+            5. Earlier turns may be from an older session or another chapter; ignore their book position and do not continue from them. This window always wins.
+            6. Coverage is mandatory in every role; the role only changes tone, never the material or the reply length. If the role's default scenario list conflicts with corrections, difficulty, or covering the points, corrections and difficulty come first; then cover as many points as the reply allows, in order.
+            7. $roleRule$closing
+        """.trimIndent()
+    }
+
+    /** 英文课文全部练完：不再注入最后一段，也不再追问 */
+    fun englishCompletionRule(): String = """
+        All selected passages are complete. Do not restart, re-inject or re-quiz any passage. If the learner sends a message, answer it naturally and briefly; do not ask a new practice question or open another chapter.
+    """.trimIndent()
 
     fun unitTurnRule(
         practiceMode: String,

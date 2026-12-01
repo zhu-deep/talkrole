@@ -118,12 +118,13 @@ class OralStudyApplication : Application() {
 
         val db = AppDatabase.getInstance(this)
         CoroutineScope(Dispatchers.IO).launch {
-            if (db.conversationDao().countWithProgress() > 0) {
-                db.conversationDao().resetAllProgress()
+            // 本次只改英文排句，中文书签保持不动
+            if (db.conversationDao().countWithEnglishProgress() > 0) {
+                db.conversationDao().resetProgressForEnglish()
                 AppSettings.progressResetNotice = true
             }
             AppSettings.practiceScheduleVersion = Constants.PRACTICE_SCHEDULE_VERSION
-            LogUtils.i("App", "排句规则升级到 v${Constants.PRACTICE_SCHEDULE_VERSION}，旧书签已清零")
+            LogUtils.i("App", "英文排句规则升级到 v${Constants.PRACTICE_SCHEDULE_VERSION}，英文旧书签已清零")
         }
     }
 }

@@ -104,6 +104,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -191,6 +192,15 @@ fun ChatScreen(
         }
     }
 
+    // 是否跟随最新一条：停在底部时为 true；手动翻到历史后变 false，翻回底部或收发新消息再变 true
+    var followLatest by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            .collect { (scrolling, canForward) ->
+                if (!scrolling) followLatest = !canForward
+            }
+    }
+
     // 全 App 唯一的文件入口（抽屉那一项）。
     // 用 OpenDocument 而不是已废弃的 GetContent：GetContent 按 MIME 过滤，
     // 微信/QQ 收到的 txt 常被提供方报成 application/octet-stream，在它列表里直接是灰的、选不到
@@ -205,6 +215,7 @@ fun ChatScreen(
 
     LaunchedEffect(uiState.messages.size) {
         if (uiState.messages.isNotEmpty()) {
+            followLatest = true
             listState.animateScrollToItem(uiState.messages.size - 1)
             // scrollToItem 只把最后一条的「顶部」对上视口顶部；
             // 气泡比视口高时（键盘弹起后常见），它的底部仍会缩在输入栏后面
@@ -212,8 +223,8 @@ fun ChatScreen(
         }
     }
 
-    // 键盘弹出后消息区变矮，列表若停在原位，最新气泡会被挤出可视区。
-    // 键盘展开是连续动画，等视口真正变矮后再滚才会生效（提前滚会被旧视口夹住）
+    // 消息区高度变化：键盘弹起（变矮）时，只有原本停在最新一条才贴底跟上去；
+    // 正在看历史气泡时保持画面不动。键盘收起（变高）不滚动。
     var lastListHeight by remember { mutableStateOf(0) }
 
     // 返回手势分层：设置页→回主界面；抽屉→收抽屉；都在主界面时才退出 App
@@ -887,15 +898,13 @@ fun ChatScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        // 键盘动画期间视口连续变矮，每次变矮后贴着最新一条，
-                        // 动画结束时就停在底部；键盘收起（变高）不打扰当前阅读位置
+                        // 键盘弹起让消息区变矮时，停在底部就贴住最新气泡，否则保持阅读位置
                         .onSizeChanged { size ->
                             val shrunk = size.height < lastListHeight
                             lastListHeight = size.height
-                            if (shrunk && uiState.messages.isNotEmpty()) {
+                            if (shrunk && followLatest && uiState.messages.isNotEmpty()) {
                                 scope.launch {
                                     listState.scrollToItem(uiState.messages.lastIndex)
-                                    // 同上：补齐最后一条顶部对齐后剩下的距离，真正贴到内容底部
                                     listState.scrollBy(100_000f)
                                 }
                             }
