@@ -61,6 +61,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v4→v5：
+         * - lessons 增加 parentId/depth，保存自适应推断出的标题树；
+         * - conversations 增加 documentId/selectedLessonIds/progressIndex，供会话恢复课本与练习范围。
+         * 旧课文/会话全部保留，启动后的结构版本迁移会异步重解析并补齐 parentId。
+         */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE lessons ADD COLUMN parentId INTEGER")
+                db.execSQL("ALTER TABLE lessons ADD COLUMN depth INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN documentId INTEGER")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN selectedLessonIds TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN progressIndex INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN practiceTurn INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -68,7 +90,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     Constants.DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_3_4)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

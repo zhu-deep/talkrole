@@ -37,6 +37,9 @@ class OralStudyApplication : Application() {
         // 结构识别规则升级后，自动重解析已导入的文档（修复标题漏识别等）
         migrateDocumentStructure()
 
+        // 排句规则升级后，旧书签的句子序号含义已变，清零并提示一次
+        migratePracticeSchedule()
+
         // 文档库分语言之前导入的文档没有 language 标记，异步补上，否则两边列表都看不见它们
         backfillLanguageTags()
 
@@ -76,6 +79,8 @@ class OralStudyApplication : Application() {
         val processor = DocumentProcessor(this, db.documentDao(), db.lessonDao(), db.chunkDao())
         CoroutineScope(Dispatchers.IO).launch {
             processor.backfillLanguages()
+            // 老会话只有 lessonId，先补出所属课文，历史切换才能恢复课本与范围
+            db.conversationDao().backfillDocumentFromLesson()
             db.conversationDao().backfillLanguageFromDocument()
             db.conversationDao().markUntaggedAsEnglish()
         }
@@ -94,7 +99,31 @@ class OralStudyApplication : Application() {
         CoroutineScope(Dispatchers.IO).launch {
             val reparsed = processor.reparseAllDocuments()
             AppSettings.structureVersion = Constants.STRUCTURE_VERSION
+            if (reparsed > 0) {
+                // 重解析后课/句的位置全变，旧进度会指向错误内容：统一清零并提示一次
+                db.conversationDao().resetAllProgress()
+                AppSettings.progressResetNotice = true
+            }
             LogUtils.i("App", "结构识别升级到 v${Constants.STRUCTURE_VERSION}，重解析 $reparsed 篇文档")
+        }
+    }
+
+    /**
+     * 排句规则版本迁移（每个版本只做一次）：
+     * 切句/标题过滤改动后，同样的序号指向的句子已经不同，旧书签会错位。
+     * 不清课文、不重解析，只把书签清零并提示一次，用户从第一句重新开始
+     */
+    private fun migratePracticeSchedule() {
+        if (AppSettings.practiceScheduleVersion >= Constants.PRACTICE_SCHEDULE_VERSION) return
+
+        val db = AppDatabase.getInstance(this)
+        CoroutineScope(Dispatchers.IO).launch {
+            if (db.conversationDao().countWithProgress() > 0) {
+                db.conversationDao().resetAllProgress()
+                AppSettings.progressResetNotice = true
+            }
+            AppSettings.practiceScheduleVersion = Constants.PRACTICE_SCHEDULE_VERSION
+            LogUtils.i("App", "排句规则升级到 v${Constants.PRACTICE_SCHEDULE_VERSION}，旧书签已清零")
         }
     }
 }

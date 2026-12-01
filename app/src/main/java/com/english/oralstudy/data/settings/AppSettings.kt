@@ -143,6 +143,16 @@ object AppSettings {
         get() = prefs.getInt(KEY_STRUCTURE_VERSION, 0)
         set(value) = prefs.edit().putInt(KEY_STRUCTURE_VERSION, value).apply()
 
+    /** 结构升级导致练习进度被清零：下次打开聊天页提示一次，免得用户以为进度丢了 */
+    var progressResetNotice: Boolean
+        get() = prefs.getBoolean(Constants.KEY_PROGRESS_RESET_NOTICE, false)
+        set(value) = prefs.edit().putBoolean(Constants.KEY_PROGRESS_RESET_NOTICE, value).apply()
+
+    /** 排句规则版本：切句/标题过滤改动后句子序号含义变化，旧书签需清零 */
+    var practiceScheduleVersion: Int
+        get() = prefs.getInt(Constants.KEY_PRACTICE_SCHEDULE_VERSION, 0)
+        set(value) = prefs.edit().putInt(Constants.KEY_PRACTICE_SCHEDULE_VERSION, value).apply()
+
     /**
      * 是否允许用移动流量下载离线语音模型（默认关）。
      * 模型 362MB，默认只在 Wi-Fi 下下载；打开开关后不再拦截，也不再逐次询问

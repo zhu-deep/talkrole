@@ -1,5 +1,9 @@
 package com.english.oralstudy.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import com.english.oralstudy.Constants
 import com.english.oralstudy.data.settings.AppSettings
 import com.english.oralstudy.data.tts.TtsManager
+import com.english.oralstudy.data.update.UpdateInfo
+import com.english.oralstudy.data.update.UpdateManager
 import com.english.oralstudy.ui.PracticeRole
 import com.english.oralstudy.ui.viewmodel.ChatViewModel
 import com.english.oralstudy.util.bi
@@ -104,6 +111,78 @@ fun SettingsScreen(
                 ?: bi("未知", "Unknown")
         } catch (e: Exception) {
             bi("未知", "Unknown")
+        }
+    }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateChecking by remember { mutableStateOf(false) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
+    var downloadedApk by remember { mutableStateOf<java.io.File?>(null) }
+
+    fun checkUpdate() {
+        if (updateChecking) return
+        updateChecking = true
+        updateMessage = null
+        previewScope.launch {
+            try {
+                val info = UpdateManager.check(versionName)
+                if (info == null) {
+                    updateMessage = bi("已是最新版本", "You're up to date")
+                } else {
+                    downloadedApk = null
+                    updateInfo = info
+                }
+            } catch (e: Exception) {
+                updateMessage = bi(
+                    "检查更新失败，请检查网络后重试",
+                    "Update check failed. Check your network and retry."
+                )
+            } finally {
+                updateChecking = false
+            }
+        }
+    }
+
+    fun startDownloadAndInstall(info: UpdateInfo) {
+        val cached = downloadedApk
+        if (cached != null && cached.exists()) {
+            UpdateManager.install(context, cached)
+            return
+        }
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            updateMessage = bi(
+                "请先允许本应用安装未知应用，返回后再次点“下载并安装”",
+                "Allow installing unknown apps for TalkRole, then tap Download again."
+            )
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                )
+            )
+            return
+        }
+        if (updateDownloading) return
+        updateDownloading = true
+        updateProgress = 0L to info.sizeBytes
+        previewScope.launch {
+            try {
+                val apk = UpdateManager.download(context, info) { done, total ->
+                    updateProgress = done to total
+                }
+                downloadedApk = apk
+                updateInfo = null
+                UpdateManager.install(context, apk)
+            } catch (e: Exception) {
+                updateMessage = bi(
+                    "下载失败，请检查网络后重试",
+                    "Download failed. Check your network and retry."
+                )
+            } finally {
+                updateDownloading = false
+                updateProgress = null
+            }
         }
     }
 
@@ -857,8 +936,117 @@ fun SettingsScreen(
                 text = "TalkRole v$versionName",
                 style = MaterialTheme.typography.bodyMedium
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = ::checkUpdate,
+                enabled = !updateChecking
+            ) {
+                Text(
+                    if (updateChecking) {
+                        bi("正在检查…", "Checking…")
+                    } else {
+                        bi("检查更新", "Check for updates")
+                    }
+                )
+            }
+            updateMessage?.let { message ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Spacer(modifier = Modifier.height(32.dp))
         }
+    }
+
+    // 发现新版本
+    updateInfo?.let { info ->
+        AlertDialog(
+            onDismissRequest = { if (!updateDownloading) updateInfo = null },
+            title = { Text(bi("发现新版本", "Update available")) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        bi(
+                            "当前版本 v$versionName\n最新版本 v${info.version}",
+                            "Current v$versionName\nLatest v${info.version}"
+                        ),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        bi("更新内容", "What's new"),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = info.notes.ifBlank {
+                            bi("本次更新包含问题修复与体验改进。", "Bug fixes and experience improvements.")
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (info.sizeBytes > 0) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            bi(
+                                "安装包：${formatFileSize(info.sizeBytes)}",
+                                "APK size: ${formatFileSize(info.sizeBytes)}"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    updateProgress?.let { (done, total) ->
+                        Spacer(modifier = Modifier.height(12.dp))
+                        if (total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (done.toFloat() / total).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (total > 0) {
+                                "${done * 100 / total}%"
+                            } else {
+                                formatFileSize(done)
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { startDownloadAndInstall(info) },
+                    enabled = !updateDownloading
+                ) {
+                    Text(
+                        if (updateDownloading) {
+                            bi("下载中…", "Downloading…")
+                        } else {
+                            bi("下载并安装", "Download and install")
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { updateInfo = null },
+                    enabled = !updateDownloading
+                ) {
+                    Text(bi("取消", "Cancel"))
+                }
+            }
+        )
     }
 
     // 删除模型确认对话框
@@ -1053,3 +1241,13 @@ private fun formatYuan(yuan: Double): String =
     } else {
         String.format(java.util.Locale.getDefault(), bi("%.2f 元", "¥%.2f"), yuan)
     }
+
+private fun formatFileSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(
+        java.util.Locale.getDefault(),
+        "%.1f MB",
+        bytes / (1024.0 * 1024.0)
+    )
+    bytes >= 1024L -> "${bytes / 1024} KB"
+    else -> "$bytes B"
+}

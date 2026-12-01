@@ -140,6 +140,17 @@ object Constants {
     const val CONV_MODE_CLASSMATE = "classmate"
     const val CONV_MODE_FRIEND = "friend"
 
+    /** 每个教学段按照陪练角色走不同轮数：老师精讲两轮，同学和朋友都需要复述，放在三轮里 */
+    const val PRACTICE_TURNS_TEACHER = 2
+    const val PRACTICE_TURNS_CLASSMATE = 3
+    const val PRACTICE_TURNS_FRIEND = 3
+
+    fun practiceTurnsFor(conversationMode: String): Int = when (conversationMode) {
+        CONV_MODE_TEACHER -> PRACTICE_TURNS_TEACHER
+        CONV_MODE_CLASSMATE -> PRACTICE_TURNS_CLASSMATE
+        else -> PRACTICE_TURNS_FRIEND
+    }
+
     /** 旧版"妈妈模式"写进 SharedPreferences 的值，读取时迁移成 classmate */
     const val CONV_MODE_MOM_LEGACY = "mom"
 
@@ -393,7 +404,28 @@ object Constants {
      * 文档结构识别逻辑版本。识别规则一旦改动（比如修复"标题带句号被漏识别"），
      * 就把这个值 +1，应用启动时会对已导入的文档自动重新解析，无需用户手动重导
      */
-    const val STRUCTURE_VERSION = 2
+    const val STRUCTURE_VERSION = 3
+
+    /** 练习排序：范围内正文不超过这个字符数时整段注入，超过则按段游标推进 */
+    const val PRACTICE_FULL_INJECTION_CHARS = 6000
+
+    /** 大范围时每轮注入的段落目标长度（字符） */
+    const val PRACTICE_SEGMENT_CHARS = 2500
+
+    /** 注入目录时最多列多少个标题，防止超长文档的目录本身吃掉上下文 */
+    const val PRACTICE_OUTLINE_MAX_TITLES = 60
+
+    /** 教学单元约 700 字、最多 10 句；轮数按陪练角色决定 */
+    const val PRACTICE_UNIT_CHARS = 700
+    const val PRACTICE_UNIT_MAX_SENTENCES = 10
+
+    /** 排句规则版本：切句/标题过滤等改动导致句子序号整体偏移时 +1，启动时清零旧书签并提示一次 */
+    const val PRACTICE_SCHEDULE_VERSION = 3
+
+    const val KEY_PRACTICE_SCHEDULE_VERSION = "practice_schedule_version"
+
+    /** 课文结构重解析后进度被清零的一次性提示标记 */
+    const val KEY_PROGRESS_RESET_NOTICE = "progress_reset_notice"
 
     // ============================================
     // 网络请求配置
@@ -440,8 +472,13 @@ object Constants {
     /** Room 数据库名称 */
     const val DATABASE_NAME = "oral_study_db"
 
-    /** 数据库版本。v4 给 documents 加 language 列（文档库按练习语言隔离），迁移见 AppDatabase.MIGRATION_3_4 */
-    const val DATABASE_VERSION = 4
+    /**
+     * 数据库版本。v6 给 conversations 加 practiceTurn（教学单元内的成功轮次）。
+     * v5 给 lessons 加 parentId/depth（自适应标题层级），
+     * 并给 conversations 预留 documentId/selectedLessonIds/progressIndex（会话绑定课文与练习范围）。
+     * 迁移见 AppDatabase.MIGRATION_4_5
+     */
+    const val DATABASE_VERSION = 6
 
     // ============================================
     // 文件路径配置
@@ -820,5 +857,22 @@ object Constants {
         3. 同一个错误纠过一次就不逐轮重复；用户又犯了，只在回复末尾提一句「还是注意 X」。
         4. 如果角色的句子数上限装不下这 2 处纠正，优先保住纠正，可以多写 1 句。
         5. 声调和读音只有在用户给出拼音或主动问读音时才评，禁止凭文字猜他读错了什么。
+    """.trimIndent()
+
+    /** 顺序覆盖规则：练习必须按注入的段落从头到尾走，不允许跳着挑 */
+    val EN_COVERAGE_RULE = """
+        Coverage rule (overrides any earlier sampling or topic-picking habit):
+        1. The passage provided below is this turn's practice material. Coach it strictly in reading order, sentence by sentence, starting with the first sentence. Never skip ahead, never sample random parts.
+        2. Keep each turn short: cover at most a few sentences before handing the turn back to the learner.
+        3. If the passage starts mid-sentence, begin with the first complete sentence.
+        4. Only use sentences from the provided passage; do not quote or test content that is not in it.
+    """.trimIndent()
+
+    val ZH_COVERAGE_RULE = """
+        顺序覆盖规则（覆盖上方任何随机挑选话题的习惯）：
+        1. 下面提供的是本轮练习材料，必须按阅读顺序逐句带练，从第一句开始，不许跳着练、不许只挑后面某段。
+        2. 每轮保持简短，带练几句就把话头交还给用户。
+        3. 如果段落开头是半句，从第一个完整句开始。
+        4. 只使用提供的段落内容，不得引用或考段落之外的句子。
     """.trimIndent()
 }

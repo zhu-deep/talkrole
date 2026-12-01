@@ -31,6 +31,8 @@ import com.english.oralstudy.data.local.entity.Lesson
 import com.english.oralstudy.data.local.entity.Message
 import com.english.oralstudy.data.local.entity.UsageRecord
 import com.english.oralstudy.data.processor.DocumentProcessor
+import com.english.oralstudy.data.processor.PracticeSchedule
+import com.english.oralstudy.data.processor.PracticeScheduleBuilder
 import com.english.oralstudy.data.settings.AppSettings
 import com.english.oralstudy.data.settings.ExplanationMode
 import com.english.oralstudy.data.settings.PracticeLanguage
@@ -50,10 +52,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
+
+private val NUMBERED_HEADING =
+    Regex("""^\s*(第\s*\d+\s*[章节课]|Lesson\s+\d+|Unit\s+\d+)""", RegexOption.IGNORE_CASE)
 
 /**
  * 聊天界面 ViewModel
@@ -122,6 +126,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     // 当前跟读句
     private var currentPracticeSentence: String? = null
 
+    // 顺序练习清单（按选中范围缓存，换课文/改范围时作废）
+    private var practiceSchedule: PracticeSchedule? = null
+    private var scheduleKey: Pair<Long, Set<Long>>? = null
+
+    // 当前会话的教学单元起点（句下标，= conversations.progressIndex）
+    private var conversationProgress: Int = 0
+    private var practiceTurn: Int = 0
+
     // 对话历史（用于上下文组装）
     private var conversationHistory: List<Pair<String, String>> = emptyList() // (user, assistant)
 
@@ -159,6 +171,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         // 加载上次会话
         loadLastConversation()
+
+        // 结构升级导致进度清零：提示一次，免得用户以为练到一半的内容丢了
+        viewModelScope.launch {
+            if (AppSettings.progressResetNotice) {
+                AppSettings.progressResetNotice = false
+                Toast.makeText(
+                    getApplication(),
+                    bi(
+                        "课文结构已更新，练习进度已从头开始",
+                        "Text structure updated; practice progress restarted"
+                    ),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
 
         // 配置录音回调
         audioRecorder.onAmplitudeUpdate = { amplitude ->
@@ -332,7 +359,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 allLessons = db.lessonDao().getByDocumentIdSync(documentId)
                 allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
 
-                // 创建会话
+                // 创建会话：绑定这篇课文，范围从全文档开始
+                selectedLessonIds = emptySet()
                 val conversationId = db.conversationDao().insert(
                     Conversation(
                         title = bi(
@@ -340,14 +368,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             "Chat about ${baseNameOf(fileName)}"
                         ),
                         lessonId = allLessons.firstOrNull()?.id,
-                        language = AppSettings.practiceLanguage.id
+                        language = AppSettings.practiceLanguage.id,
+                        documentId = documentId,
+                        selectedLessonIds = ""
                     )
                 )
                 currentConversationId = conversationId
 
                 conversationHistory = emptyList()
                 currentPracticeSentence = null
-                selectedLessonIds = emptySet()
 
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
@@ -400,12 +429,229 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun baseNameOf(fileName: String): String = fileName.substringBeforeLast('.')
 
     /**
-     * 更新练习范围选择
+     * 更新练习范围选择：写进当前会话，切走再回来/重启后仍保持。
+     * 还没有会话时先建一条绑定当前课文和范围的会话，避免关掉 App 后范围丢失
      */
     fun updatePracticeRange(lessonIds: Set<Long>) {
         selectedLessonIds = lessonIds
+        // 范围换了，顺序清单和书签都从这一段的开头重算
+        practiceSchedule = null
+        scheduleKey = null
+        conversationProgress = 0
+        practiceTurn = 0
         // 同步到 UI 状态，否则选择器读到的 uiState.selectedLessonIds 永远为空，表现为"选不上"
         _uiState.value = _uiState.value.copy(selectedLessonIds = lessonIds)
+        refreshProgressLabel()
+        viewModelScope.launch {
+            // 还没有会话时不用急着建：发第一条消息时会带着当前范围建出来
+            val conversationId = currentConversationId ?: return@launch
+            persistBinding(conversationId)
+            db.conversationDao().resetProgress(conversationId)
+        }
+    }
+
+    private fun parseLessonIds(raw: String): Set<Long> =
+        raw.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+
+    private fun encodeLessonIds(ids: Set<Long>): String = ids.sorted().joinToString(",")
+
+    /** 课文语言是准的；老会话语言为空时再退回会话本身或当前练习语言 */
+    private fun languageFor(conversation: Conversation, document: Document?): String =
+        document?.language?.takeIf { it.isNotBlank() }
+            ?: conversation.language.takeIf { it.isNotBlank() }
+            ?: _uiState.value.practiceLanguage.id
+
+    /** 把课文和范围装进内存/界面，不改会话本身 */
+    private suspend fun loadDocumentIntoState(document: Document, lessonIds: Set<Long>) {
+        currentDocumentId = document.id
+        AppSettings.lastDocumentId = document.id
+        allLessons = db.lessonDao().getByDocumentIdSync(document.id)
+        allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
+        val validIds = allLessons.map { it.id }.toSet()
+        selectedLessonIds = lessonIds.intersect(validIds)
+        currentPracticeSentence = null
+        practiceSchedule = null
+        scheduleKey = null
+        conversationProgress = 0
+        practiceTurn = 0
+        _uiState.value = _uiState.value.copy(
+            uploadedFileName = document.fileName,
+            lessons = allLessons,
+            currentPracticeSentence = null,
+            selectedLessonIds = selectedLessonIds
+        )
+        refreshProgressLabel()
+    }
+
+    private fun clearDocumentState(clearLastDocument: Boolean = false) {
+        if (clearLastDocument) AppSettings.lastDocumentId = -1L
+        currentDocumentId = null
+        allLessons = emptyList()
+        allChunks = emptyList()
+        selectedLessonIds = emptySet()
+        currentPracticeSentence = null
+        practiceSchedule = null
+        scheduleKey = null
+        conversationProgress = 0
+        practiceTurn = 0
+        _uiState.value = _uiState.value.copy(
+            uploadedFileName = null,
+            lessons = emptyList(),
+            selectedLessonIds = emptySet(),
+            currentPracticeSentence = null
+        )
+        refreshProgressLabel()
+    }
+
+    /** 选中范围的顺序清单：同一课文+范围只建一次 */
+    private fun currentSchedule(): PracticeSchedule? {
+        val documentId = currentDocumentId ?: return null
+        if (allLessons.isEmpty()) return null
+        val key = documentId to selectedLessonIds
+        if (practiceSchedule == null || scheduleKey != key) {
+            practiceSchedule = PracticeScheduleBuilder.build(allLessons, allChunks, selectedLessonIds)
+            scheduleKey = key
+        }
+        return practiceSchedule
+    }
+
+    /**
+     * 进度提示：小范围整段注入时聊天模式显示「全篇」，跟读按句显示当前位置；
+     * 大范围两种模式都显示「第X课 · a/b句」。位置按练习顺序算，课文重解析不会指错。
+     */
+    private fun progressLabel(): String? {
+        val schedule = currentSchedule() ?: return null
+        if (schedule.total == 0) return null
+        if (practiceMode == "conversation" || practiceMode == "discuss") {
+            if (schedule.units.isEmpty()) return null
+            val unitIndex = currentUnitIndex(schedule)
+            val sentenceIndex = conversationProgress.coerceIn(0, schedule.total - 1)
+            val sentence = schedule.sentences[sentenceIndex]
+            val title = schedule.outline.getOrNull(sentence.lessonOrdinal - 1).orEmpty()
+            val turnsPerUnit = Constants.practiceTurnsFor(_uiState.value.conversationMode)
+            val percent = if (conversationProgress >= schedule.total) {
+                100
+            } else {
+                val doneTurns = unitIndex * turnsPerUnit + practiceTurn.coerceAtMost(turnsPerUnit - 1)
+                doneTurns * 100 / (schedule.units.size * turnsPerUnit)
+            }
+            val lessonLabel = bi(
+                "第${sentence.lessonOrdinal}课",
+                "Lesson ${sentence.lessonOrdinal}"
+            )
+            val heading = if (title.isBlank()) {
+                lessonLabel
+            } else if (NUMBERED_HEADING.containsMatchIn(title)) {
+                title
+            } else {
+                "$lessonLabel · $title"
+            }
+            return "$heading · $percent%"
+        }
+        val index = conversationProgress.coerceIn(0, schedule.total - 1)
+        val sentence = schedule.sentences[index]
+        return bi(
+            "第${sentence.lessonOrdinal}课 · ${sentence.indexInLesson}/${sentence.lessonTotal}句",
+            "Lesson ${sentence.lessonOrdinal} · ${sentence.indexInLesson}/${sentence.lessonTotal}"
+        )
+    }
+
+    private fun currentUnitIndex(schedule: PracticeSchedule): Int {
+        val exact = schedule.units.indexOfFirst { unit ->
+            conversationProgress >= unit.startSentence && conversationProgress < unit.endSentenceExclusive
+        }
+        if (exact >= 0) return exact
+        return schedule.units.indexOfLast { conversationProgress >= it.startSentence }
+            .coerceAtLeast(0)
+    }
+
+    private fun refreshProgressLabel() {
+        _uiState.value = _uiState.value.copy(progressText = progressLabel())
+    }
+
+    /** 以当前课文/范围建一条新会话，只登记绑定，不负责清消息 */
+    private suspend fun createConversationBoundToCurrentState(): Long {
+        val document = currentDocumentId?.let { db.documentDao().getById(it) }
+        val title = if (document != null) {
+            bi("与 ${baseNameOf(document.fileName)} 对话", "Chat about ${baseNameOf(document.fileName)}")
+        } else {
+            bi("自由对话", "Free chat")
+        }
+        val conversationId = db.conversationDao().insert(
+            Conversation(
+                title = title,
+                lessonId = allLessons.firstOrNull()?.id,
+                language = _uiState.value.practiceLanguage.id,
+                documentId = document?.id,
+                selectedLessonIds = encodeLessonIds(selectedLessonIds)
+            )
+        )
+        currentConversationId = conversationId
+        _uiState.value = _uiState.value.copy(currentConversationId = conversationId)
+        return conversationId
+    }
+
+    /** 把当前课文、范围、语言写回会话；顺序进度不动 */
+    private suspend fun persistBinding(conversationId: Long) {
+        db.conversationDao().updateBinding(
+            id = conversationId,
+            documentId = currentDocumentId,
+            selectedLessonIds = encodeLessonIds(selectedLessonIds),
+            language = _uiState.value.practiceLanguage.id,
+            lessonId = allLessons.firstOrNull()?.id,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    /**
+     * 恢复一条会话的整套状态：语言、课文、练习范围、消息。
+     * 课文已被删除时按自由对话恢复，消息不丢
+     */
+    private suspend fun activateConversation(conversation: Conversation) {
+        val document = conversation.documentId?.let { db.documentDao().getById(it) }
+        val language = PracticeLanguage.of(languageFor(conversation, document))
+        if (_uiState.value.practiceLanguage != language) {
+            applyPracticeLanguage(language)
+        }
+        if (document != null) {
+            loadDocumentIntoState(document, parseLessonIds(conversation.selectedLessonIds))
+        } else {
+            if (conversation.documentId != null && AppSettings.lastDocumentId == conversation.documentId) {
+                AppSettings.lastDocumentId = -1L
+            }
+            clearDocumentState()
+        }
+        conversationProgress = conversation.progressIndex.coerceAtLeast(0)
+        practiceTurn = conversation.practiceTurn.coerceIn(
+            0,
+            Constants.practiceTurnsFor(_uiState.value.conversationMode) - 1
+        )
+        refreshProgressLabel()
+        currentConversationId = conversation.id
+        val messages = db.messageDao().getByConversationIdSync(conversation.id)
+        conversationHistory = buildConversationPairs(messages)
+        currentPracticeSentence = null
+        _uiState.value = _uiState.value.copy(
+            messages = messages,
+            currentConversationId = conversation.id,
+            currentPracticeSentence = null,
+            practiceLanguage = language
+        )
+    }
+
+    /** 没有会话时恢复该练习语言上次用的课文；不急着建空会话，等选范围/发消息再建 */
+    private suspend fun restoreLastDocumentForCurrentLanguage() {
+        val lastDocId = AppSettings.lastDocumentId
+        if (lastDocId == -1L) return
+        val document = db.documentDao().getById(lastDocId)
+        if (document != null && fitsCurrentLanguage(document)) {
+            loadDocumentIntoState(document, emptySet())
+            currentConversationId = null
+            conversationHistory = emptyList()
+            _uiState.value = _uiState.value.copy(messages = emptyList(), currentConversationId = null)
+        } else {
+            AppSettings.lastDocumentId = -1L
+        }
     }
 
     /**
@@ -428,17 +674,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            // 无会话时自动创建（自由对话练习可在未上传文档时直接聊天）
-            val conversationId = currentConversationId ?: run {
-                val id = db.conversationDao().insert(
-                    Conversation(
-                        title = bi("自由对话", "Free chat"),
-                        language = AppSettings.practiceLanguage.id
-                    )
-                )
-                currentConversationId = id
-                id
-            }
+            // 无会话时自动创建；已有会话也把当前课文/范围再写一遍，保证发送时用的就是界面上的绑定
+            val conversationId = currentConversationId ?: createConversationBoundToCurrentState()
+            persistBinding(conversationId)
 
             _uiState.value = _uiState.value.copy(isLoading = true)
 
@@ -458,13 +696,74 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     currentConversationId = conversationId
                 )
 
-                // 自由对话练习不受文档限制，跳过文档检索；其余模式组装文档上下文
-                // 没上传文档时（含角色扮演/讨论模式）一律按自由对话处理，否则提示词会引用空文档
+                // 自由对话不绑定文档；其余模式按选中范围排一份顺序练习清单
                 val hasDocument = currentDocumentId != null
-                val fixedContext = if (practiceMode == "free" || !hasDocument) {
+                val schedule = if (practiceMode == "free" || !hasDocument) null else currentSchedule()
+
+                val rangeText = when {
+                    !hasDocument -> ""
+                    selectedLessonIds.isEmpty() -> {
+                        val docName = _uiState.value.uploadedFileName
+                            ?.replace(Regex("(?i)\\.txt$"), "")
+                            ?.takeIf { it.isNotBlank() }
+                        if (docName != null) bi("全文档（$docName）", "Whole document ($docName)")
+                        else bi("全文档", "Whole document")
+                    }
+                    else -> allLessons.filter { it.id in selectedLessonIds }
+                        .sortedBy { it.orderIndex }
+                        .joinToString(", ") { it.title }
+                }
+
+                // 对话/讨论每次只注入一个教学单元；跟读仍按单句，自由对话不注入课文
+                val prompts = PromptSet(_uiState.value.practiceLanguage)
+                var passageText = ""
+                var passageInSystem = false
+                var coverageNext: Int? = null
+                var unitRule: String? = null
+                var unitTurnRule: String? = null
+                if (schedule != null && schedule.total > 0) {
+                    when {
+                        practiceMode == "shadowing" -> {
+                            val index = if (conversationProgress >= schedule.total) 0 else conversationProgress
+                            passageText = schedule.sentences[index].text
+                            passageInSystem = true
+                            coverageNext = (index + 1).coerceAtMost(schedule.total)
+                        }
+                        else -> {
+                            if (schedule.units.isEmpty()) return@launch
+                            val unitIndex = currentUnitIndex(schedule)
+                            val unit = schedule.units[unitIndex]
+                            passageText = schedule.sentences
+                                .subList(unit.startSentence, unit.endSentenceExclusive)
+                                .joinToString("\n") { it.text }
+                            passageInSystem = true
+                            coverageNext = if (unitIndex + 1 < schedule.units.size) {
+                                schedule.units[unitIndex + 1].startSentence
+                            } else {
+                                unit.endSentenceExclusive
+                            }
+                            unitRule = prompts.unitRule(
+                                practiceMode,
+                                _uiState.value.conversationMode,
+                                unitIndex + 1,
+                                schedule.units.size
+                            )
+                            val totalTurns = Constants.practiceTurnsFor(_uiState.value.conversationMode)
+                            unitTurnRule = prompts.unitTurnRule(
+                                practiceMode,
+                                _uiState.value.conversationMode,
+                                practiceTurn + 1,
+                                totalTurns,
+                                askRetell = (unitIndex + 1) % 2 == 0
+                            )
+                        }
+                    }
+                }
+
+                // 参考片段：只在没拿到全文/整句时补检索，避免和练习段落重复计费
+                val referenceText = if (schedule == null || passageInSystem) {
                     ""
                 } else {
-                    // 范围限定检索
                     val searchChunks = if (selectedLessonIds.isEmpty()) {
                         allChunks
                     } else {
@@ -474,29 +773,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
-
-                    val relevantChunks = TextSearcher.search(userInput, searchChunks, topN = 3)
-                    val contextText = relevantChunks.joinToString("\n\n") { it.content }
-
-                    // 上下文组装：练习范围 + 跟读句 + Top3 片段（不可丢弃）
-                    val rangeText = if (selectedLessonIds.isEmpty()) {
-                        val docName = _uiState.value.uploadedFileName
-                            ?.replace(Regex("(?i)\\.txt$"), "")
-                            ?.takeIf { it.isNotBlank() }
-                        if (docName != null) "全文档（$docName）" else "全文档"
-                    } else {
-                        allLessons.filter { it.id in selectedLessonIds }.joinToString(", ") { it.title }
-                    }
-                    buildString {
-                        appendLine("当前练习范围：$rangeText")
-                        currentPracticeSentence?.let { appendLine("当前跟读句：$it") }
-                        appendLine("文档片段（Top3）：")
-                        append(contextText)
-                    }
+                    TextSearcher.search(userInput, searchChunks, topN = 3)
+                        .joinToString("\n\n") { it.content }
                 }
 
                 // system prompt 组装：整套文案按练习语言取，切练习语言就是换一个 PromptSet
-                val prompts = PromptSet(_uiState.value.practiceLanguage)
                 val linePrompt = prompts.role(_uiState.value.conversationMode)
                 val scopeRule = prompts.scope(practiceMode, hasDocument)
                 val difficultyPrompt = prompts.difficulty(AppSettings.difficulty)
@@ -534,6 +815,57 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     append(strictnessPrompt)
                 }
 
+                // 稳定前缀：范围、目录、覆盖规则、小范围全文都放这里，逐轮不变才能吃到缓存价
+                val stableContext = if (schedule == null || schedule.total == 0) {
+                    ""
+                } else {
+                    buildString {
+                        appendLine("当前练习范围：$rangeText")
+                        appendLine()
+                        appendLine(unitRule ?: prompts.coverageRule)
+                        val outlineText = prompts.outline(schedule.outline)
+                        if (outlineText.isNotEmpty()) {
+                            appendLine()
+                            appendLine(outlineText)
+                        }
+                        if (passageInSystem && passageText.isNotEmpty()) {
+                            appendLine()
+                            appendLine(if (_uiState.value.practiceLanguage == PracticeLanguage.ZH) {
+                                "本次练习内容："
+                            } else {
+                                "Practice passage:"
+                            })
+                            append(passageText)
+                        }
+                        currentPracticeSentence?.let { sentence ->
+                            appendLine()
+                            appendLine("当前跟读句：$sentence")
+                        }
+                    }.trimEnd()
+                }
+
+                // 变化内容放在最后一轮用户消息里，历史前缀保持不变，缓存仍然命中
+                val dynamicPrefix = buildString {
+                    unitTurnRule?.let {
+                        appendLine(it)
+                        appendLine()
+                    }
+                    if (!passageInSystem && passageText.isNotEmpty()) {
+                        appendLine(if (_uiState.value.practiceLanguage == PracticeLanguage.ZH) {
+                            "本轮练习段落（从第一句开始按顺序带练）："
+                        } else {
+                            "Passage for this turn (coach from the first sentence, in order):"
+                        })
+                        appendLine(passageText)
+                        appendLine()
+                    }
+                    if (referenceText.isNotBlank()) {
+                        appendLine("相关片段（回答问题时参考，不改变练习顺序）：")
+                        appendLine(referenceText)
+                        appendLine()
+                    }
+                }
+
                 // 对话轮次：通话 6 轮 / 聊天 10 轮；超 6000 token 从最早轮次丢弃
                 val maxRounds = if (isVoiceMode) {
                     Constants.CONVERSATION_ROUNDS_VOICE
@@ -545,7 +877,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 fun estimateTokens(text: String): Int = text.length / 4
 
                 val fixedTokens = estimateTokens(systemPrompt) +
-                    estimateTokens(fixedContext) +
+                    estimateTokens(stableContext) +
+                    estimateTokens(dynamicPrefix) +
                     estimateTokens(userInput)
                 var historyTokens = rounds.sumOf { estimateTokens(it.first) + estimateTokens(it.second) }
 
@@ -559,10 +892,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 llmMessages.add(
                     LlmMessage(
                         role = "system",
-                        content = if (fixedContext.isBlank()) {
+                        content = if (stableContext.isBlank()) {
                             systemPrompt
                         } else {
-                            systemPrompt + "\n\n" + fixedContext
+                            systemPrompt + "\n\n" + stableContext
                         }
                     )
                 )
@@ -570,7 +903,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     llmMessages.add(LlmMessage(role = "user", content = userText))
                     llmMessages.add(LlmMessage(role = "assistant", content = assistantText))
                 }
-                llmMessages.add(LlmMessage(role = "user", content = userInput))
+                llmMessages.add(
+                    LlmMessage(
+                        role = "user",
+                        content = if (dynamicPrefix.isBlank()) userInput else dynamicPrefix + userInput
+                    )
+                )
 
                 val request = LlmRequest(
                     messages = llmMessages,
@@ -599,6 +937,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 刷新会话活跃时间，供"会话历史"按最近使用排序
                 db.conversationDao().updateTimestamp(conversationId, System.currentTimeMillis())
+
+                // 回复成功才提交：按当前角色的轮数走完教学段，失败/断网留在原轮次
+                val teachingUnit = unitRule != null && schedule != null
+                val totalTurns = Constants.practiceTurnsFor(_uiState.value.conversationMode)
+                val nextTurn = if (teachingUnit) {
+                    if (practiceTurn + 1 >= totalTurns) 0 else practiceTurn + 1
+                } else {
+                    0
+                }
+                val next = if (teachingUnit && practiceTurn + 1 >= totalTurns) {
+                    coverageNext ?: conversationProgress
+                } else if (teachingUnit) {
+                    conversationProgress
+                } else {
+                    coverageNext ?: conversationProgress
+                }
+                if (next != conversationProgress || nextTurn != practiceTurn) {
+                    conversationProgress = next
+                    practiceTurn = nextTurn
+                    db.conversationDao().updateProgress(conversationId, next, nextTurn)
+                    refreshProgressLabel()
+                }
 
                 // 记录使用情况（无 usage 不崩溃、不记录、写日志、不阻断对话）
                 val usage = response.usage
@@ -936,7 +1296,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun setPracticeLanguage(language: PracticeLanguage) {
         if (_uiState.value.practiceLanguage == language) return
         applyPracticeLanguage(language)
-        viewModelScope.launch { syncDocumentWithLanguage() }
+        viewModelScope.launch { restoreLanguageContext(language) }
     }
 
     /** 只落语言本身：设置项、朗读路由、离线模型清单、文档库分组 */
@@ -959,51 +1319,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         document.language.isBlank() || document.language == _uiState.value.practiceLanguage.id
 
     /**
-     * 换语言后重新挂接课文：挂这种语言"上次用的那篇"，没有就退回自由对话。
-     * 历史消息保留，但练习范围和跟读句属于旧课文，必须清掉
+     * 换语言后落到该语言的会话上，不把中文课文带进英语练习：
+     * 1) 当前会话本来就属于目标语言 → 保持不动
+     * 2) 该语言有历史会话 → 切到最近一条，按它的课本/范围恢复
+     * 3) 该语言有上次用的课文 → 只挂课文，发下一条消息时按它建会话
+     * 4) 什么都没有 → 自由对话
      */
-    private suspend fun syncDocumentWithLanguage() {
-        val current = currentDocumentId?.let { db.documentDao().getById(it) }
-        if (current != null && fitsCurrentLanguage(current)) return
-        val lastId = AppSettings.lastDocumentId
-        val target = if (lastId != -1L) {
-            db.documentDao().getById(lastId)?.takeIf { fitsCurrentLanguage(it) }
-        } else null
-        when {
-            target != null -> attachDocument(target)
-            current != null -> detachDocument()
+    private suspend fun restoreLanguageContext(language: PracticeLanguage) {
+        val current = currentConversationId?.let { db.conversationDao().getById(it) }
+        if (current != null) {
+            val document = current.documentId?.let { db.documentDao().getById(it) }
+            if (PracticeLanguage.of(languageFor(current, document)) == language) return
         }
-    }
 
-    /** 挂上课文：读课/句块，清掉上一篇课文的练习范围，不新建会话 */
-    private suspend fun attachDocument(document: Document) {
-        currentDocumentId = document.id
-        AppSettings.lastDocumentId = document.id
-        allLessons = db.lessonDao().getByDocumentIdSync(document.id)
-        allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
-        selectedLessonIds = emptySet()
-        currentPracticeSentence = null
-        _uiState.value = _uiState.value.copy(
-            uploadedFileName = document.fileName,
-            lessons = allLessons,
-            currentPracticeSentence = null,
-            selectedLessonIds = emptySet()
-        )
-    }
+        val latest = db.conversationDao().getLatestByLanguage(language.id)
+        if (latest != null) {
+            activateConversation(latest)
+            return
+        }
 
-    /** 卸下课文（当前语言还没有可用的课文时）：历史留着，之后按自由对话规则回复 */
-    private fun detachDocument() {
-        currentDocumentId = null
-        AppSettings.lastDocumentId = -1L
-        allLessons = emptyList()
-        allChunks = emptyList()
-        selectedLessonIds = emptySet()
-        currentPracticeSentence = null
+        val lastDocId = AppSettings.lastDocumentId
+        val document = if (lastDocId != -1L) {
+            db.documentDao().getById(lastDocId)?.takeIf { fitsCurrentLanguage(it) }
+        } else null
+
+        if (document != null) {
+            loadDocumentIntoState(document, emptySet())
+        } else {
+            clearDocumentState()
+        }
+        conversationHistory = emptyList()
+        currentConversationId = null
         _uiState.value = _uiState.value.copy(
-            uploadedFileName = null,
-            lessons = emptyList(),
-            currentPracticeSentence = null,
-            selectedLessonIds = emptySet()
+            messages = emptyList(),
+            currentConversationId = null
         )
     }
 
@@ -1082,27 +1431,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 新建对话
+     * 新建对话：保留当前课文和勾选范围，只清空消息。
+     * 会话行等第一条消息发出时再建，免得历史里塞一堆空会话
      */
     fun newConversation() {
         currentConversationId = null
-        // 文档关联一起清掉：否则文档库里的"当前"标记会停在已经不在聊天里的旧文档上
-        currentDocumentId = null
         conversationHistory = emptyList()
-        // 界面清空文档后，持久化的文档关联也要清掉，避免重启后恢复到已删除的文档
-        AppSettings.lastDocumentId = -1L
+        currentPracticeSentence = null
         _uiState.value = _uiState.value.copy(
             messages = emptyList(),
             currentConversationId = null,
-            uploadedFileName = null,
-            lessons = emptyList(),
             currentPracticeSentence = null,
-            selectedLessonIds = emptySet()
+            showConversationHistory = false
         )
-        selectedLessonIds = emptySet()
-        allLessons = emptyList()
-        allChunks = emptyList()
-        currentPracticeSentence = null
     }
 
     /**
@@ -1156,28 +1497,34 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 切换到某个历史会话：加载其消息并作为当前对话继续
+     * 切换到某个历史会话：按这条会话记的课本/范围/语言整份恢复，再继续聊
      */
     fun selectConversation(id: Long) {
         viewModelScope.launch {
-            currentConversationId = id
-            val messages = db.messageDao().getByConversationIdSync(id)
-            conversationHistory = buildConversationPairs(messages)
-            _uiState.value = _uiState.value.copy(
-                messages = messages,
-                currentConversationId = id,
-                showConversationHistory = false
-            )
+            val conversation = db.conversationDao().getById(id) ?: return@launch
+            activateConversation(conversation)
+            db.conversationDao().updateTimestamp(id, System.currentTimeMillis())
+            _uiState.value = _uiState.value.copy(showConversationHistory = false)
         }
     }
 
     /**
-     * 删除某个会话（级联删除其消息）；若删的是当前会话则回到空对话
+     * 删除某个会话（级联删除其消息）。
+     * 删的是当前会话时接同一篇课文里最近的一条；没有就保留课文和范围，下条消息自动新建
      */
     fun deleteConversation(id: Long) {
         viewModelScope.launch {
             db.conversationDao().deleteById(id)
-            if (currentConversationId == id) {
+            if (currentConversationId != id) return@launch
+
+            val language = _uiState.value.practiceLanguage.id
+            val other = currentDocumentId
+                ?.let { db.conversationDao().getLatestForDocument(it, language) }
+                ?: db.conversationDao().getLatestFree(language)
+
+            if (other != null) {
+                activateConversation(other)
+            } else {
                 currentConversationId = null
                 conversationHistory = emptyList()
                 _uiState.value = _uiState.value.copy(
@@ -1233,40 +1580,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadLastConversation() {
-        // 启动时一次性恢复最近会话（不再持续抢占当前会话，避免与"切换历史"冲突）
+        // 启动时一次性恢复：最近会话带着它自己的课本/范围/语言回来
         viewModelScope.launch {
-            val list = db.conversationDao().getAll().first()
-            if (currentConversationId == null && list.isNotEmpty()) {
-                val lastConversation = list.maxByOrNull { it.updatedAt }
-                if (lastConversation != null) {
-                    currentConversationId = lastConversation.id
-                    val messages = db.messageDao().getByConversationIdSync(lastConversation.id)
-                    conversationHistory = buildConversationPairs(messages)
-                    _uiState.value = _uiState.value.copy(
-                        messages = messages,
-                        currentConversationId = lastConversation.id
-                    )
-                }
+            db.conversationDao().backfillDocumentFromLesson()
+            db.conversationDao().backfillLanguageFromDocument()
+            db.conversationDao().markUntaggedAsEnglish()
+
+            if (currentConversationId != null) return@launch
+            val latest = db.conversationDao().getLatestByLanguage(_uiState.value.practiceLanguage.id)
+            if (latest != null) {
+                activateConversation(latest)
+            } else {
+                restoreLastDocumentForCurrentLanguage()
             }
         }
         // 持续把会话列表同步到 state，供"会话历史"页显示
         viewModelScope.launch {
             db.conversationDao().getAll().collect { list ->
                 _uiState.value = _uiState.value.copy(conversations = list)
-            }
-        }
-
-        // 恢复上次的文档关联（重启后发送按钮依赖 uploadedFileName，不能丢）
-        viewModelScope.launch {
-            val lastDocId = AppSettings.lastDocumentId
-            if (lastDocId != -1L && currentDocumentId == null) {
-                val document = db.documentDao().getById(lastDocId)
-                if (document != null && fitsCurrentLanguage(document)) {
-                    attachDocument(document)
-                } else {
-                    // 文档已删除，或指的是另一种语言的课文：这条关联作废，别让它进当前提示词
-                    AppSettings.lastDocumentId = -1L
-                }
             }
         }
     }
@@ -1279,13 +1610,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val context = getApplication<Application>()
                 documents.forEach { document ->
+                    // 会话不能继续指向已删的课文，先解绑再删行，否则重启恢复会拿到空课文
+                    db.conversationDao().clearBindingForDocument(document.id)
                     db.documentDao().deleteById(document.id)
                     // 只删数据库行会留下缓存副本，攒久了白占存储
                     DocumentProcessor.deleteCachedCopy(context, document.filePath)
                 }
-                // 如果当前文档被删除，清空状态
+                // 如果当前文档被删除，退回自由对话：保留已产生的历史消息
                 if (documents.any { it.id == currentDocumentId }) {
-                    newConversation()
+                    clearDocumentState(clearLastDocument = true)
                 }
             } catch (e: Exception) {
                 setError(
@@ -1307,7 +1640,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     db.clearAllTables()
                     DocumentProcessor.clearUploadCache(getApplication())
                 }
-                newConversation()
+                // 表已清空，这里只重置内存状态，绝不能再往库里插会话
+                AppSettings.lastDocumentId = -1L
+                currentConversationId = null
+                clearDocumentState()
+                conversationHistory = emptyList()
+                _uiState.value = _uiState.value.copy(
+                    messages = emptyList(),
+                    currentConversationId = null,
+                    conversations = emptyList(),
+                    documents = emptyList()
+                )
                 onComplete()
             } catch (e: Exception) {
                 setError(
@@ -1319,38 +1662,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 切换文档
+     * 切换文档：这篇课文聊过就接着最近那条会话，没聊过才从全文档开始
      */
     fun switchDocument(document: Document) {
         viewModelScope.launch {
             try {
-                currentDocumentId = document.id
-                AppSettings.lastDocumentId = document.id
-                allLessons = db.lessonDao().getByDocumentIdSync(document.id)
-                allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
+                if (document.id == currentDocumentId) return@launch
 
-                // 创建新会话
-                val conversationId = db.conversationDao().insert(
-                    Conversation(
-                        title = bi(
-                            "与 ${baseNameOf(document.fileName)} 对话",
-                            "Chat about ${baseNameOf(document.fileName)}"
-                        ),
-                        lessonId = allLessons.firstOrNull()?.id,
-                        language = AppSettings.practiceLanguage.id
+                val latest = db.conversationDao()
+                    .getLatestForDocument(document.id, _uiState.value.practiceLanguage.id)
+                if (latest != null) {
+                    activateConversation(latest)
+                    db.conversationDao().updateTimestamp(latest.id, System.currentTimeMillis())
+                } else {
+                    loadDocumentIntoState(document, emptySet())
+                    conversationHistory = emptyList()
+                    currentConversationId = null
+                    _uiState.value = _uiState.value.copy(
+                        messages = emptyList(),
+                        currentConversationId = null
                     )
-                )
-                currentConversationId = conversationId
-
-                _uiState.value = _uiState.value.copy(
-                    uploadedFileName = document.fileName,
-                    lessons = allLessons,
-                    messages = emptyList(),
-                    currentPracticeSentence = null,
-                    selectedLessonIds = emptySet()
-                )
-                selectedLessonIds = emptySet()
-                conversationHistory = emptyList()
+                }
             } catch (e: Exception) {
                 setError(
                     bi("切换文档失败：${e.message}", "Failed to switch document: ${e.message}"),
@@ -1370,12 +1702,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         AppSettings.practiceMode = mode
         // 只切换练习模式，不新建对话：保留当前历史，下一条消息起按新范围规则回复
         _uiState.value = _uiState.value.copy(practiceMode = mode)
+        // 跟读按句显示进度、其它模式小范围显示「全篇」，换模式要立刻刷新提示
+        refreshProgressLabel()
     }
 
     fun setConversationMode(mode: String) {
+        if (mode == _uiState.value.conversationMode) return
         // 持久化陪练角色，TTS 按模式选择音色（重启后恢复）
         AppSettings.conversationMode = mode
         _uiState.value = _uiState.value.copy(conversationMode = mode)
+        // 各角色轮数和节奏不同，换角色时从本段第一轮重新开始
+        practiceTurn = 0
+        refreshProgressLabel()
+        currentConversationId?.let { id ->
+            viewModelScope.launch {
+                db.conversationDao().updateProgress(id, conversationProgress, 0)
+            }
+        }
     }
 
     // ============================================
@@ -1614,6 +1957,7 @@ data class ChatUiState(
     val conversations: List<Conversation> = emptyList(),
     val currentConversationId: Long? = null,
     val currentPracticeSentence: String? = null,
+    val progressText: String? = null,          // 顺序练习进度（第X课 · a/b句 / 全篇）
     val isRecording: Boolean = false,
     val recordingDuration: Long = 0,
     val recordingAmplitude: Int = 0,

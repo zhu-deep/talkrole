@@ -242,6 +242,7 @@ class DocumentProcessor(
                     title = structure.title,
                     orderIndex = index,
                     level = structure.level,
+                    depth = structure.depth,
                     startOffset = structure.startOffset,
                     endOffset = structure.endOffset,
                     textContent = structure.textContent
@@ -249,6 +250,7 @@ class DocumentProcessor(
             }
 
             val lessonIds = lessonDao.insertAll(lessons)
+            linkParents(lessons, lessonIds, lessonStructures)
 
             // 批量插入 Chunk
             val allChunks = mutableListOf<Chunk>()
@@ -269,6 +271,28 @@ class DocumentProcessor(
             documentDao.updateParseError(documentId, e.message ?: bi("写入失败", "Save failed"))
             throw e
         }
+    }
+
+    /**
+     * 批量插入拿到本地 ID 后，把解析出的 parentIndex 换成真实 parentId。
+     * 父节点总在子节点之前，所以一次批量 update 即可，不需要递归插入。
+     */
+    private suspend fun linkParents(
+        lessons: List<Lesson>,
+        lessonIds: List<Long>,
+        structures: List<com.english.oralstudy.data.structure.LessonStructure>
+    ) {
+        val linked = structures.mapIndexedNotNull { index, structure ->
+            val parentIndex = structure.parentIndex ?: return@mapIndexedNotNull null
+            if (index !in lessonIds.indices || parentIndex !in lessonIds.indices) {
+                return@mapIndexedNotNull null
+            }
+            lessons[index].copy(
+                id = lessonIds[index],
+                parentId = lessonIds[parentIndex]
+            )
+        }
+        if (linked.isNotEmpty()) lessonDao.updateAll(linked)
     }
 
     /**
@@ -341,12 +365,14 @@ class DocumentProcessor(
                 title = s.title,
                 orderIndex = baseOrder + i,
                 level = s.level,
+                depth = s.depth,
                 startOffset = s.startOffset,
                 endOffset = s.endOffset,
                 textContent = s.textContent
             )
         }
         val lessonIds = lessonDao.insertAll(lessons)
+        linkParents(lessons, lessonIds, structures)
         val chunks = mutableListOf<Chunk>()
         structures.forEachIndexed { i, s ->
             chunks.addAll(TextChunker.chunk(s.textContent, lessonIds[i]))

@@ -873,6 +873,14 @@ fun ChatScreen(
                         },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
+                    uiState.progressText?.let { progress ->
+                        Text(
+                            text = progress,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 24.dp, top = 2.dp)
+                        )
+                    }
                 }
 
                 Box(

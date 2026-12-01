@@ -20,6 +20,10 @@ interface LessonDao {
     @Update
     suspend fun update(lesson: Lesson)
 
+    /** 批量回填 parentId：批量插入拿到 ID 后，再按解析出的父子关系更新 */
+    @Update
+    suspend fun updateAll(lessons: List<Lesson>)
+
     @Insert
     suspend fun insertAll(lessons: List<Lesson>): List<Long>
 

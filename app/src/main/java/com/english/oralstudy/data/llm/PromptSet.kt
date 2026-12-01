@@ -80,4 +80,140 @@ class PromptSet(private val language: PracticeLanguage) {
         else ->
             if (isChinese) Constants.ZH_STRICTNESS_STANDARD_PROMPT else Constants.EN_STRICTNESS_STANDARD_PROMPT
     }
+
+    /** 教学单元规则：对话/讨论共用，材料是来源而不是朗读脚本 */
+    fun unitRule(
+        practiceMode: String,
+        conversationMode: String,
+        unitNumber: Int,
+        totalUnits: Int
+    ): String {
+        val isTeacher = conversationMode == Constants.CONV_MODE_TEACHER
+        if (isChinese) {
+            val modeRule = when {
+                isTeacher && practiceMode == "discuss" ->
+                    "讨论模式重点：提炼观点、评价说法、说明理由，并联系实际；不要只问字面理解题。"
+                isTeacher ->
+                    "对话模式重点：理解内容、自然追问、推断含义；不要只问字面理解题。"
+                conversationMode == Constants.CONV_MODE_FRIEND ->
+                    "朋友模式重点：像朋友闲聊刚看到的内容，多讲自己的感受、联想和身边的事；不核对理解、不出理解题。"
+                else ->
+                    "同学模式重点：像一起读课文的同学，抓一个具体细节互相猜、核对彼此理解；可以追问理由，但不要像老师逐句讲解。"
+            }
+            return """
+                教学单元规则（当前第 $unitNumber/$totalUnits 单元）：
+                1. 提供的单元是理解材料，不是要逐字朗读的脚本。可以总结、改写和引用关键句，不要求原句出现。
+                2. 本单元只围绕提供的材料，不跳到其他章节，不引入材料之外的情节或事实。
+                3. 回复简短，一次只问一个核心问题，给用户自然的回答空间。
+                4. $modeRule
+                5. 用户答非所问时简短澄清并继续；用户理解困难时给提示，不替用户完成回答。
+            """.trimIndent()
+        }
+        val modeRule = when {
+            isTeacher && practiceMode == "discuss" ->
+                "Discuss mode: focus on viewpoints, evaluation, reasons and real-life connections, not only literal comprehension."
+            isTeacher ->
+                "Conversation mode: focus on comprehension, natural follow-up and inference, not only literal questions."
+            conversationMode == Constants.CONV_MODE_FRIEND ->
+                "Friend mode: chat about your own feelings, associations and everyday life after reading; do not check comprehension or quiz the learner."
+            else ->
+                "Classmate mode: read together like a peer. Pick one concrete detail, guess together and compare how you each understood it; you may ask why, but do not explain every sentence like a teacher."
+        }
+        return """
+            Teaching-unit rule (unit $unitNumber of $totalUnits):
+            1. Treat the supplied unit as source material, not a script to read aloud. Summarize, paraphrase and quote key phrases freely; exact sentence quotations are not required.
+            2. Stay within this unit and its reading position. Do not jump to other chapters or introduce outside plot or facts.
+            3. Keep the reply short and ask only one main question, leaving room for a natural learner response.
+            4. $modeRule
+            5. If the learner goes off-topic, clarify briefly and continue. If they struggle, offer a hint without answering for them.
+        """.trimIndent()
+    }
+
+    fun unitTurnRule(
+        practiceMode: String,
+        conversationMode: String,
+        turn: Int,
+        totalTurns: Int,
+        askRetell: Boolean
+    ): String {
+        val isTeacher = conversationMode == Constants.CONV_MODE_TEACHER
+        val isFriend = conversationMode == Constants.CONV_MODE_FRIEND
+        if (isChinese) {
+            if (isTeacher) {
+                return if (turn == 1) {
+                    "本轮是教学单元第 1/$totalTurns 轮：先用一两句话总结单元要点，再围绕材料提一个理解问题；不要逐句朗读，不要一次问多题。"
+                } else {
+                    val focus = if (practiceMode == "discuss") "回应并简短评价我的观点" else "回应我的回答，指出一个关键理解"
+                    "本轮是教学单元第 $turn/$totalTurns 轮，也是本段最后一轮：$focus，再给一句收获并用陈述收住；不要再问新问题。"
+                }
+            }
+            if (isFriend) {
+                return when (turn) {
+                    1 -> "本轮是 $turn/$totalTurns 轮：说你读到这一小段时的真实感受，或联想到自己生活里的一件事，再问我有没有类似感受；不要总结课文，也不要出理解题。"
+                    2 -> if (askRetell) {
+                        "本轮是 $turn/$totalTurns 轮：说你没太看明白某个地方，请我用大白话给你讲讲那个部分；像朋友求助，不要像老师抽查。"
+                    } else {
+                        "本轮是 $turn/$totalTurns 轮：先接我的话，再讲一件你身边和这段内容有点关系的小事，然后轻松问问我的看法；不要讲课。"
+                    }
+                    else -> "本轮是本段最后一轮：回应我，说说这件事让你产生的感受或联想，用自然的一两句话收住；不要再问新问题，也不要做课堂总结。"
+                }
+            }
+            return when (turn) {
+                1 -> "本轮是 $turn/$totalTurns 轮：像同学一起读，抓这一段里一个具体细节说出你的猜测，再问我觉得你猜得对不对；不要先总结课文。"
+                2 -> if (askRetell) {
+                    "本轮是 $turn/$totalTurns 轮：先用一句话说出你的理解，再请我用自己的话讲同一个部分，像同学互相对答案；只问一个问题，不要评分。"
+                } else {
+                    "本轮是 $turn/$totalTurns 轮：回应我的想法，再像同学讨论一样追问“为什么”或“你从哪句看出来的”；不要讲课。"
+                }
+                else -> "本轮是本段最后一轮：回应我的说法，说出你最后认同或改变了的理解，用一句话收住这一段；不要再问新问题，也不要像老师作总结。"
+            }
+        }
+        if (isTeacher) {
+            return if (turn == 1) {
+                "This is turn 1 of $totalTurns in the teaching unit: summarize the main point in one or two sentences, then ask one comprehension question. Do not read sentence by sentence or ask multiple questions."
+            } else {
+                val focus = if (practiceMode == "discuss") {
+                    "respond to and briefly evaluate the learner's view"
+                } else {
+                    "respond to the learner's answer and point out one key understanding"
+                }
+                "This is turn $turn of $totalTurns and the final turn of this unit: $focus, then give one brief takeaway and close with a statement. Do not ask another question."
+            }
+        }
+        if (isFriend) {
+            return when (turn) {
+                1 -> "This is turn $turn of $totalTurns: share how this short part genuinely made you feel, or something from your own life it reminded you of, then ask whether the learner has felt the same. Do not summarize the passage or quiz them."
+                2 -> if (askRetell) {
+                    "This is turn $turn of $totalTurns: say you did not quite follow one part and ask the learner to explain that part to you in plain words. Sound like a friend asking for help, not a teacher checking them."
+                } else {
+                    "This is turn $turn of $totalTurns: pick up on what the learner said, tell a small related story from your own life, then casually ask what they think. Do not lecture."
+                }
+                else -> "This is the final turn of this unit: respond, share the feeling or personal association this gave you, and close naturally in one or two sentences. Do not ask another question or give a classroom summary."
+            }
+        }
+        return when (turn) {
+            1 -> "This is turn $turn of $totalTurns: read together like a classmate. Pick one concrete detail, state your guess about it, then ask whether the learner thinks you guessed right. Do not summarize the passage first."
+            2 -> if (askRetell) {
+                "This is turn $turn of $totalTurns: state your understanding in one sentence, then ask the learner to explain the same part in their own words, like classmates comparing answers. Ask only one question; do not grade them."
+            } else {
+                "This is turn $turn of $totalTurns: respond to the learner's idea, then ask a classmate-style question such as why, or which line made them think so. Do not lecture."
+            }
+            else -> "This is the final turn of this unit: respond to the learner, say what you now agree with or understand differently, and close this part in one sentence. Do not ask another question or summarize like a teacher."
+        }
+    }
+
+    /** 顺序覆盖规则：材料必须按顺序逐句练 */
+    val coverageRule: String
+        get() = if (isChinese) Constants.ZH_COVERAGE_RULE else Constants.EN_COVERAGE_RULE
+
+    /** 课文目录：只列标题，让模型知道整本书的骨架而不必看全文 */
+    fun outline(titles: List<String>): String {
+        if (titles.isEmpty()) return ""
+        return buildString {
+            appendLine(if (isChinese) "课文目录（按练习顺序）：" else "Document outline (in practice order):")
+            titles.take(Constants.PRACTICE_OUTLINE_MAX_TITLES).forEachIndexed { index, title ->
+                appendLine("${index + 1}. $title")
+            }
+        }.trimEnd()
+    }
 }
