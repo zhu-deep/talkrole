@@ -1,6 +1,7 @@
 package com.english.oralstudy.ui.screens
 
 import android.net.Uri
+import android.widget.Toast
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -141,7 +142,9 @@ import com.english.oralstudy.ui.theme.CapsuleShape
 import com.english.oralstudy.ui.viewmodel.ChatViewModel
 import com.english.oralstudy.ui.viewmodel.ErrorKind
 import com.english.oralstudy.util.bi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -163,6 +166,8 @@ fun ChatScreen(
     var showPasteDialog by remember { mutableStateOf(false) }
     // 追加编辑的目标文档；非 null 时全屏打开追加页
     var appendTarget by remember { mutableStateOf<Document?>(null) }
+    // 等待系统保存框返回的导出内容（文件名 to 正文）
+    var pendingExport by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // 分组默认收起，点击标题展开
     var practiceLanguageExpanded by remember { mutableStateOf(false) }
@@ -208,6 +213,33 @@ fun ChatScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let { viewModel.uploadDocument(it) }
+    }
+
+    // 导出原文：系统保存框选目录（默认文件名就是文档名），不需要存储权限
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        val pending = pendingExport
+        pendingExport = null
+        if (uri == null || pending == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { output ->
+                        output.write(pending.second.toByteArray(Charsets.UTF_8))
+                    } != null
+                }.getOrDefault(false)
+            }
+            Toast.makeText(
+                context,
+                if (ok) {
+                    bi("已导出：${pending.first}", "Exported: ${pending.first}")
+                } else {
+                    bi("导出失败", "Export failed")
+                },
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     // 录音入口已下线（只保留打字输入）：SttEngine / AudioRecorder 与录音权限申请仍留在工程里，
@@ -691,13 +723,15 @@ fun ChatScreen(
                     }
                 }
             }
-        // 讲解方式胶囊的措辞跟着练习语言走：练中文时"英文"指的是说明用的语言，不是练的语言
-        val targetOnlyLabel = if (uiState.practiceLanguage == PracticeLanguage.ZH) {
-            bi("只用中文", "Chinese only")
+        // 顶栏胶囊用缩写省宽度；下拉菜单里保留完整说明
+        val targetOnlyLabel = if (uiState.practiceLanguage == PracticeLanguage.ZH) "CN only" else "EN only"
+        val assistedLabel = if (uiState.practiceLanguage == PracticeLanguage.ZH) "CN + EN" else "EN + CN"
+        val targetOnlyMenuLabel = if (uiState.practiceLanguage == PracticeLanguage.ZH) {
+            bi("只用中文（纯中文）", "Chinese only")
         } else {
-            bi("只用英语", "English only")
+            bi("只用英语（纯英文）", "English only")
         }
-        val assistedLabel = if (uiState.practiceLanguage == PracticeLanguage.ZH) {
+        val assistedMenuLabel = if (uiState.practiceLanguage == PracticeLanguage.ZH) {
             bi("中文 + 英文说明", "Chinese + English notes")
         } else {
             bi("英语 + 中文说明", "English + Chinese notes")
@@ -773,7 +807,8 @@ fun ChatScreen(
                                         targetOnlyLabel
                                     },
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
                                 )
                                 Icon(
                                     imageVector = Icons.Outlined.ArrowDropDown,
@@ -787,14 +822,14 @@ fun ChatScreen(
                                 onDismissRequest = { langMenuExpanded = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text(targetOnlyLabel) },
+                                    text = { Text(targetOnlyMenuLabel) },
                                     onClick = {
                                         viewModel.setExplanationMode(ExplanationMode.TARGET_ONLY)
                                         langMenuExpanded = false
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(assistedLabel) },
+                                    text = { Text(assistedMenuLabel) },
                                     onClick = {
                                         viewModel.setExplanationMode(ExplanationMode.NATIVE_ASSISTED)
                                         langMenuExpanded = false
@@ -1051,7 +1086,7 @@ fun ChatScreen(
                         placeholder = {
                             Text(
                                 if (uiState.explanationMode == ExplanationMode.NATIVE_ASSISTED) {
-                                    bi("输入你的回答（两种语言都可以）...", "Type your answer (either language)...")
+                                    bi("中英均可...", "English or Chinese...")
                                 } else if (uiState.practiceLanguage == PracticeLanguage.ZH) {
                                     bi("输入中文回答...", "Answer in Chinese...")
                                 } else {
@@ -1127,6 +1162,23 @@ fun ChatScreen(
         onAppend = { document ->
             viewModel.hideDocumentLibrary()
             appendTarget = document
+        },
+        onExport = { document ->
+            viewModel.hideDocumentLibrary()
+            viewModel.prepareDocumentExport(
+                document = document,
+                onReady = { fileName, text ->
+                    pendingExport = fileName to text
+                    exportLauncher.launch(fileName)
+                },
+                onMissing = {
+                    Toast.makeText(
+                        context,
+                        bi("找不到原文，无法导出", "Source text not found"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
         },
         onDocumentsDeleted = { documents ->
             viewModel.deleteDocuments(documents)

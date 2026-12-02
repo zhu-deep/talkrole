@@ -297,6 +297,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 取文档原文交给系统保存框；找不到原文时回调失败 */
+    fun prepareDocumentExport(
+        document: Document,
+        onReady: (fileName: String, text: String) -> Unit,
+        onMissing: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val text = runCatching { documentProcessor.originalText(document) }.getOrNull()
+            if (text.isNullOrBlank()) onMissing() else onReady(document.fileName, text)
+        }
+    }
+
     /**
      * 往指定文档末尾追加文本（增量解析：新课往后接、无标题的续写并进最后一课，
      * 已有课的 ID 不变，练习进度与对话记录不受影响）
@@ -939,7 +951,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         val totalPoints = schedule?.total ?: 0
                         appendLine(
                             "Practice window (points ${coverageStart + 1}-$coverageEnd of $totalPoints). " +
-                                "Cover as many numbered points below as the reply allows, in order, writing one sentence for each point you cover (do not pack several points into one sentence) and quoting a short key phrase (3-6 words) from it. " +
+                                "Cover as many numbered points below as the reply allows, in order: one sentence per point, with a 3-6 word key phrase quoted inside that sentence. " +
+                                "Do not repeat the same content inside and outside the quotes (never write X and \"X\"), and do not pack several points into one sentence. " +
                                 "If covering all of them would conflict with the correction or difficulty rules, follow those first and cover fewer points; never skip a point. " +
                                 "This is the only material for this reply:"
                         )

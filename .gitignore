@@ -27,3 +27,6 @@ captures/
 .navigation/
 *.hprof
 test-*-result.txt
+
+# 本地真机测试数据（数据库、截图、临时脚本），包含用户练习记录，禁止提交
+test_docs/

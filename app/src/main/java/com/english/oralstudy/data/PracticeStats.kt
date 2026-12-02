@@ -9,18 +9,12 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/** 最近 7 天里的一天：label 形如 11/26，minutes 为当天有效练习分钟，words 为当天发言词汇量 */
-data class DayStat(val label: String, val minutes: Int, val words: Int = 0)
+/** 最近 7 天里的一天：label 形如 11/26，words 为当天发言词数，sentences 为当天发言句子数 */
+data class DayStat(val label: String, val words: Int = 0, val sentences: Int = 0)
 
 data class PracticeStats(
-    val conversationCount: Int = 0,
     val userSentences: Int = 0,
     val userWords: Int = 0,
-    val assistantMessages: Int = 0,
-    val todayRounds: Int = 0,
-    val firstUseDay: String? = null,
-    val streakDays: Int = 0,
-    val effectiveMinutes: Int = 0,
     val todayCloudCosyChars: Int = 0,
     val todayCloudMiniMaxChars: Int = 0,
     val todayLlmInputTokens: Int = 0,
@@ -36,11 +30,9 @@ data class PracticeStats(
 }
 
 /**
- * 统计口径（用户 2026-11-26 确认，2026-11-29 补充分语言）：
- * - 练英语与练中文各算一套：时长、会话数、发言量、打卡、7 天柱状图都只统计该语言的会话
- * - 有效练习时长 = 每个对话「首条消息 → 末条消息」的跨度相加，多次对话之间的空闲不算
- * - 连续打卡 = 有消息的天数连续到今天；今天还没练就从昨天往前数
- * - 最近 7 天柱状图 = 同一对话同一天的首末跨度相加
+ * 统计口径（2026-12-01 精简）：
+ * - 练英语与练中文各算一套，只统计该语言的用户发言
+ * - 练英语按单词数统计（英文 token），不把中文字符算成单词；练中文按汉字数 + 英文单词数统计
  * - 花费类（云端朗读字符、Token、余额）按账号计，不拆语言
  */
 object PracticeStatsLoader {
@@ -56,38 +48,27 @@ object PracticeStatsLoader {
         val lang = language.id
         val zone = ZoneId.systemDefault()
 
-        val spans = messageDao.conversationSpans(lang)
-        val effectiveMs = spans.sumOf { (it.endAt - it.startAt).coerceAtLeast(0) }
-
-        val dailyMinutes = messageDao.dailySpans(lang)
-            .groupBy { it.day }
-            .mapValues { (_, list) -> (list.sumOf { (it.endAt - it.startAt).coerceAtLeast(0) } / 60_000L).toInt() }
-
-        val days = messageDao.practiceDays(lang)
-        val daySet = days.toSet()
-        var cursor = LocalDate.now(zone)
-        if (cursor.format(dayFormat) !in daySet) cursor = cursor.minusDays(1)
-        var streak = 0
-        while (cursor.format(dayFormat) in daySet) {
-            streak++
-            cursor = cursor.minusDays(1)
-        }
-
         var sentences = 0
         var words = 0
         val dailyWords = HashMap<String, Int>()
+        val dailySentences = HashMap<String, Int>()
         for (text in messageDao.userTextsByDay(lang)) {
-            sentences += text.content.split(sentenceSplit).count { it.isNotBlank() }
-            val hanChars = text.content.count { it.isLetter() && it.code >= 0x2E80 }
-            val dayWords = hanChars + text.content.split(whitespace).count { token ->
+            val sentenceCount = text.content.split(sentenceSplit).count { it.isNotBlank() }
+            val tokens = text.content.split(whitespace)
+            val latinWords = tokens.count { token ->
                 token.any { it.isLetter() && it.code < 0x2E80 }
             }
+            val dayWords = if (language == PracticeLanguage.ZH) {
+                text.content.count { it.isLetter() && it.code >= 0x2E80 } + latinWords
+            } else {
+                latinWords
+            }
+            sentences += sentenceCount
             words += dayWords
             dailyWords[text.day] = (dailyWords[text.day] ?: 0) + dayWords
+            dailySentences[text.day] = (dailySentences[text.day] ?: 0) + sentenceCount
         }
 
-        val counts = messageDao.countsByRole(lang).associate { it.role to it.count }
-        val startOfToday = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
         val (cosyChars, miniMaxChars) = AppSettings.todayCloudUsage()
         val llmUsage = AppSettings.todayLlmUsage()
 
@@ -96,20 +77,14 @@ object PracticeStatsLoader {
             val dayKey = date.format(dayFormat)
             DayStat(
                 label = date.format(labelFormat),
-                minutes = dailyMinutes[dayKey] ?: 0,
-                words = dailyWords[dayKey] ?: 0
+                words = dailyWords[dayKey] ?: 0,
+                sentences = dailySentences[dayKey] ?: 0
             )
         }
 
         PracticeStats(
-            conversationCount = db.conversationDao().countByLanguage(lang),
             userSentences = sentences,
             userWords = words,
-            assistantMessages = counts["assistant"] ?: 0,
-            todayRounds = messageDao.userMessagesSince(startOfToday, lang),
-            firstUseDay = days.firstOrNull(),
-            streakDays = streak,
-            effectiveMinutes = (effectiveMs / 60_000L).toInt(),
             todayCloudCosyChars = cosyChars,
             todayCloudMiniMaxChars = miniMaxChars,
             todayLlmInputTokens = llmUsage.inputTokens,

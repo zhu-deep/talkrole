@@ -127,6 +127,25 @@ class DocumentProcessor(
     }
 
     /**
+     * 导出用原文：优先读 uploads 里的原 txt；缓存被清掉时用已入库的课文标题+正文拼回
+     */
+    suspend fun originalText(document: Document): String? = withContext(Dispatchers.IO) {
+        val fromFile = runCatching {
+            val file = File(document.filePath)
+            if (file.isFile) decodeText(file.readBytes()) else null
+        }.getOrNull()
+        if (!fromFile.isNullOrBlank()) return@withContext fromFile
+
+        lessonDao.getByDocumentIdSync(document.id)
+            .joinToString("\n\n") { lesson ->
+                listOf(lesson.title, lesson.textContent)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+            }
+            .takeIf { it.isNotBlank() }
+    }
+
+    /**
      * 解析并入库一个已落在本地缓存的文件（上传与粘贴共用）
      * @throws CancellationException 用户取消：文档记录与缓存副本一起清掉，不留孤儿行
      */

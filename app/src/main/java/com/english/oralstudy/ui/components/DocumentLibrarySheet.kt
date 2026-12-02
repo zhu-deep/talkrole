@@ -55,6 +55,7 @@ fun DocumentLibrarySheet(
     currentDocumentId: Long?,
     onDocumentSelected: (Document) -> Unit,
     onAppend: (Document) -> Unit,
+    onExport: (Document) -> Unit,
     onDocumentsDeleted: (List<Document>) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -144,6 +145,7 @@ fun DocumentLibrarySheet(
                                 }
                             },
                             onAppend = { onAppend(document) },
+                            onExport = { onExport(document) },
                             onClick = {
                                 if (multiSelectMode) {
                                     selectedIds = if (document.id in selectedIds) {
@@ -242,6 +244,7 @@ private fun DocumentItem(
     isChecked: Boolean,
     onToggleCheck: () -> Unit,
     onAppend: () -> Unit,
+    onExport: () -> Unit,
     onClick: () -> Unit
 ) {
     Row(
@@ -307,8 +310,11 @@ private fun DocumentItem(
             }
         }
 
-        // 追加内容入口（普通模式）：在该文档末尾继续添加文本
+        // 导出原文 / 追加内容（普通模式）
         if (!multiSelectMode) {
+            TextButton(onClick = onExport) {
+                Text(bi("导出", "Export"))
+            }
             TextButton(onClick = onAppend) {
                 Text(bi("追加", "Append"))
             }

@@ -1,52 +1,95 @@
-# Android 英语口语学习 App
+# TalkRole
 
-## 项目信息
-- **包名**: com.english.oralstudy
-- **minSdk**: 27
-- **targetSdk**: 35
-- **compileSdk**: 35
+TalkRole 是一个本地优先的英语 / 中文口语陪练 Android 应用：导入自己的课文，按句练习，由 AI 扮演角色和你对话，并在回合中纠错、推进课文进度。
+
+- 应用包名：`com.english.oralstudy`
+- 当前版本：`1.2-2026-12-02`
+- 最低系统：Android 8.1（API 27）
+- 最新 APK：[GitHub Releases](https://github.com/zhu-deep/talkapk/releases/latest)
+
+## 功能
+
+- **课文导入**：上传 TXT 或直接粘贴文本，自动识别章节 / 单元 / 课，并按练习语言隔离文档库。
+- **逐课练习**：按教学单元顺序覆盖句子，记录覆盖进度，不跳章、不重复已练内容。
+- **角色陪练**：老师、同学、朋友三种角色，切换语气和互动方式；老师会讲解并检查理解，朋友更生活化。
+- **纠错与难度**：宽松 / 标准 / 严格三档纠错，入门 / 初级 / 中级 / 高级四档难度；每轮句数和纠错位置有明确约束。
+- **朗读**：离线 Kokoro（免费、无需网络），或云端 CosyVoice / MiniMax（音色更好，按字符计费）；支持逐句播放、暂停和继续。
+- **练习统计**：我的累计单词量 / 句子量、最近 7 天柱状图（点柱子看当天），以及云端朗读和 Token 花费、DeepSeek 余额。
+- **原文导出**：文档库中可把导入的原文导出到手机任意目录；缓存丢失时会用已解析的课文拼回。
+- **应用内更新**：从 GitHub Releases 检查、下载并安装新版本。
 
 ## 技术栈
-- **UI**: Jetpack Compose + Material 3
-- **Compose BOM**: 2026.09.00 (固定版本)
-- **网络**: Retrofit + OkHttp + Gson
-- **本地存储**: Room (KSP)
-- **AI 模型**: ONNX Runtime Android
-- **OCR**: tesseract4android 4.9.0 (JitPack)
-- **PDF**: PDFBox-Android 2.0.27.0
+
+- Kotlin + Jetpack Compose + Material 3
+- Room（KSP）本地数据库
+- Retrofit + OkHttp + Gson
+- sherpa-onnx 2.0.1 + Kokoro 离线 TTS
+- DeepSeek 对话、阿里云百炼 CosyVoice、MiniMax 云端 TTS
+- Android Keystore 加密保存用户 API Key
+
+## 构建
+
+环境：Android Studio、JDK 17、Android SDK 35。
+
+```bash
+# Debug（包名会加 .ai 后缀，可与正式版共存）
+./gradlew assembleDebug
+
+# Release（需要签名配置）
+./gradlew assembleRelease
+```
+
+正式构建前复制 `keystore.properties.example` 为 `keystore.properties`，填入你自己的密钥库路径和密码。`keystore.properties`、`*.jks`、`local.properties` 已被 `.gitignore` 排除，不要提交。
+
+## API Key 与隐私
+
+仓库不包含任何真实 API Key。DeepSeek、CosyVoice、MiniMax 的 Key 由用户在应用设置页填写，使用 Android Keystore 加密后只保存在本机；界面和日志只显示打码形式。
+
+选择云端对话或云端朗读时，对应文本会发送给所选择的服务商；离线朗读完全在本机完成。应用没有自建账号服务器。
+
+## 提示词
+
+提示词全部随源码公开，主要在：
+
+- [`Constants.kt`](app/src/main/java/com/english/oralstudy/Constants.kt)：基础人设、三种陪练角色、难度分档、纠错严格度、回复顺序、中英文提示词。
+- [`PromptSet.kt`](app/src/main/java/com/english/oralstudy/data/llm/PromptSet.kt)：按练习语言、单元和覆盖窗口拼装的动态规则。
+- [`ChatViewModel.kt`](app/src/main/java/com/english/oralstudy/ui/viewmodel/ChatViewModel.kt)：覆盖窗口、已问问题、本轮句数上限等运行时约束。
+- [`docs/PROMPTS.md`](docs/PROMPTS.md)：提示词位置与设计说明。
+- [`docs/prompt-regression-tests.md`](docs/prompt-regression-tests.md)：固定提示词回归用例。
 
 ## 项目结构
-```
+
+```text
 app/src/main/java/com/english/oralstudy/
-├── Constants.kt          # 全局常量配置
-├── MainActivity.kt       # 应用入口
-├── data/                 # 数据层 (待创建)
-│   ├── local/           # Room 数据库
-│   ├── remote/          # Retrofit API
-│   └── repository/      # 数据仓库
-├── domain/              # 领域层 (待创建)
-│   ├── model/           # 数据模型
-│   └── usecase/         # 用例
-└── ui/                  # UI 层
-    ├── theme/           # Material 3 主题
-    │   ├── Color.kt
-    │   ├── Theme.kt
-    │   ├── Type.kt
-    │   └── Shape.kt
-    ├── screens/         # 页面
-    │   └── HomeScreen.kt
-    ├── components/      # 可复用组件 (待创建)
-    └── navigation/      # 导航 (待创建)
+├── Constants.kt                 # 全局常量与提示词
+├── MainActivity.kt              # 入口
+├── data/
+│   ├── llm/                     # DeepSeek 调用与提示词拼装
+│   ├── tts/                     # Kokoro / CosyVoice / MiniMax
+│   ├── local/                   # Room 实体、DAO、数据库
+│   ├── processor/               # 文档解析、排句、练习进度
+│   ├── settings/                # 偏好设置与密钥别名
+│   └── update/                  # 应用内更新
+├── ui/
+│   ├── screens/                 # 聊天、设置
+│   ├── components/              # 文档库、统计、粘贴/追加等
+│   └── viewmodel/               # 聊天与练习状态
+└── util/                        # 日志、文本、网络工具
 ```
 
-## 构建说明
-1. 使用 Android Studio 打开项目
-2. 等待 Gradle 同步完成
-3. 连接设备或启动模拟器
-4. 运行 App
+## 测试
 
-## 待确认项
-- DeepSeek API endpoint 和模型名
-- Whisper ONNX 模型文件名
-- Piper TTS 模型文件名
-- Tesseract 训练数据文件名
+```bash
+./gradlew testDebugUnitTest
+```
+
+## 第三方组件
+
+- sherpa-onnx：Apache-2.0
+- Noto Sans SC、Inter 字体：SIL Open Font License
+- 其他依赖遵循各自的开源许可证
+
+## 发布
+
+- 源代码：<https://github.com/zhu-deep/talkrole>
+- APK 与更新说明：<https://github.com/zhu-deep/talkapk/releases>

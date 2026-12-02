@@ -34,8 +34,7 @@ import java.util.Locale
 
 /**
  * 练习统计底部弹层（和会话历史同一种呈现）
- * 口径见 PracticeStatsLoader 注释：有效时长按对话首末相加，连续打卡今天没练算到昨天。
- * 练习量按当前练习语言单算，花费类按账号全局计，标题和行名都要说清楚
+ * 练习量只保留单词量和句子量（按当前练习语言单算），花费和余额按账号全局计
  */
 @Composable
 fun StatisticsSheet(
@@ -77,44 +76,37 @@ fun StatisticsSheet(
                     modifier = Modifier.padding(vertical = 32.dp)
                 )
             } else {
-                SevenDayChart(days = shown.last7Days)
+                Text(
+                    text = bi("我的发言", "My speech"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                StatRow(
+                    if (practiceLanguage == PracticeLanguage.ZH) {
+                        bi("我的累计字数", "My total characters")
+                    } else {
+                        bi("我的累计单词量", "My total words")
+                    },
+                    shown.userWords.toString()
+                )
+                StatRow(bi("我的累计句子量", "My total sentences"), shown.userSentences.toString())
 
                 Spacer(modifier = Modifier.height(16.dp))
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
 
-                StatRow(bi("有效练习时长", "Practice time"), formatDuration(shown.effectiveMinutes))
-                StatRow(
-                    bi("对话会话", "Conversations"),
-                    bi("${shown.conversationCount} 个", "${shown.conversationCount}")
+                SevenDayChart(days = shown.last7Days, practiceLanguage = practiceLanguage)
+
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = bi("花费与余额", "Cost and balance"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                StatRow(
-                    bi("我的发言", "My speech"),
-                    bi(
-                        "${shown.userSentences} 句 · ${shown.userWords} 字/词",
-                        "${shown.userSentences} sentences · ${shown.userWords} characters/words"
-                    )
-                )
-                StatRow(
-                    bi("AI 回复", "AI replies"),
-                    bi("${shown.assistantMessages} 条", "${shown.assistantMessages} messages")
-                )
-                StatRow(
-                    bi("今日练习", "Rounds today"),
-                    bi("${shown.todayRounds} 轮", "${shown.todayRounds} rounds")
-                )
-                StatRow(
-                    bi("连续打卡", "Streak"),
-                    if (shown.streakDays > 0) {
-                        bi("${shown.streakDays} 天", "${shown.streakDays} days")
-                    } else {
-                        bi("还没有记录", "No record yet")
-                    }
-                )
-                StatRow(
-                    bi("首次使用", "First use"),
-                    shown.firstUseDay ?: bi("还没有记录", "No record yet")
-                )
+                Spacer(modifier = Modifier.height(4.dp))
                 StatRow(bi("今日云端朗读（全部）", "Cloud speech today (all)"), formatCloudUsage(shown))
                 StatRow(bi("今日 Token（全部）", "Tokens today (all)"), formatDeepSeekUsage(shown))
                 StatRow(
@@ -132,14 +124,22 @@ fun StatisticsSheet(
     }
 }
 
-private enum class ChartMetric { MINUTES, WORDS }
+private enum class ChartMetric { WORDS, SENTENCES }
 
-/** 最近 7 天柱状图：可在「分钟 / 发言词汇量」间切换，柱高按相对最高一天等比缩放，蓝紫相间 */
+/** 最近 7 天柱状图：可在「单词 / 句子」间切换，点柱子查看当天明细 */
 @Composable
-private fun SevenDayChart(days: List<DayStat>) {
-    var metric by remember { mutableStateOf(ChartMetric.MINUTES) }
-    val values = days.map { if (metric == ChartMetric.MINUTES) it.minutes else it.words }
+private fun SevenDayChart(days: List<DayStat>, practiceLanguage: PracticeLanguage) {
+    var metric by remember { mutableStateOf(ChartMetric.WORDS) }
+    var selectedIndex by remember(days) { mutableStateOf<Int?>(null) }
+    val values = days.map {
+        if (metric == ChartMetric.WORDS) it.words else it.sentences
+    }
     val maxValue = values.maxOrNull() ?: 0
+    val wordUnit = if (practiceLanguage == PracticeLanguage.ZH) {
+        bi("字数", "Characters")
+    } else {
+        bi("单词", "Words")
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -148,13 +148,17 @@ private fun SevenDayChart(days: List<DayStat>) {
     ) {
         Text(
             text = when (metric) {
-                ChartMetric.MINUTES -> bi("最近 7 天（分钟）", "Last 7 days (min)")
-                ChartMetric.WORDS -> bi("最近 7 天（发言字数/词数）", "Last 7 days (characters/words)")
+                ChartMetric.WORDS -> if (practiceLanguage == PracticeLanguage.ZH) {
+                    bi("最近 7 天（我的字数）", "Last 7 days (my characters)")
+                } else {
+                    bi("最近 7 天（我的单词）", "Last 7 days (my words)")
+                }
+                ChartMetric.SENTENCES -> bi("最近 7 天（我的句子）", "Last 7 days (my sentences)")
             },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        MetricToggle(metric) { metric = it }
+        MetricToggle(metric, wordUnit) { metric = it }
     }
     Spacer(modifier = Modifier.height(8.dp))
     Row(
@@ -173,8 +177,13 @@ private fun SevenDayChart(days: List<DayStat>) {
                 index % 2 == 0 -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.colorScheme.secondary
             }
+            val dimmed = selectedIndex != null && selectedIndex != index
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable {
+                        selectedIndex = if (selectedIndex == index) null else index
+                    },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Bottom
             ) {
@@ -190,13 +199,17 @@ private fun SevenDayChart(days: List<DayStat>) {
                         .fillMaxWidth()
                         .height((10 + 70 * ratio).dp)
                         .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                        .background(barColor)
+                        .background(barColor.copy(alpha = if (dimmed) 0.35f else 1f))
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = day.label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (selectedIndex == index) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
             }
         }
@@ -209,19 +222,56 @@ private fun SevenDayChart(days: List<DayStat>) {
             color = MaterialTheme.colorScheme.outline
         )
     }
+
+    Spacer(modifier = Modifier.height(8.dp))
+    val selectedDay = selectedIndex?.let { days.getOrNull(it) }
+    if (selectedDay == null) {
+        Text(
+            text = bi("点柱子查看当天统计", "Tap a bar to see that day"),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Column {
+                Text(
+                    text = "${selectedDay.label} · ${bi("我的发言", "My speech")}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (selectedDay.words == 0 && selectedDay.sentences == 0) {
+                        bi("当天没有练习", "No practice that day")
+                    } else if (practiceLanguage == PracticeLanguage.ZH) {
+                        bi("字数 ${selectedDay.words} · 句子 ${selectedDay.sentences}", "Characters ${selectedDay.words} · Sentences ${selectedDay.sentences}")
+                    } else {
+                        bi("单词 ${selectedDay.words} · 句子 ${selectedDay.sentences}", "Words ${selectedDay.words} · Sentences ${selectedDay.sentences}")
+                    },
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
+        }
+    }
 }
 
-/** 分钟 / 词汇量的小胶囊切换 */
+/** 单词 / 句子的小胶囊切换 */
 @Composable
-private fun MetricToggle(metric: ChartMetric, onChange: (ChartMetric) -> Unit) {
+private fun MetricToggle(metric: ChartMetric, wordUnit: String, onChange: (ChartMetric) -> Unit) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(2.dp)
     ) {
-        MetricPill(bi("分钟", "Minutes"), metric == ChartMetric.MINUTES) { onChange(ChartMetric.MINUTES) }
-        MetricPill(bi("词汇量", "Words"), metric == ChartMetric.WORDS) { onChange(ChartMetric.WORDS) }
+        MetricPill(wordUnit, metric == ChartMetric.WORDS) { onChange(ChartMetric.WORDS) }
+        MetricPill(bi("句子", "Sentences"), metric == ChartMetric.SENTENCES) { onChange(ChartMetric.SENTENCES) }
     }
 }
 
@@ -260,12 +310,6 @@ private fun StatRow(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurface
         )
     }
-}
-
-private fun formatDuration(minutes: Int): String = when {
-    minutes <= 0 -> bi("还不到 1 分钟", "Under 1 min")
-    minutes < 60 -> bi("$minutes 分钟", "$minutes min")
-    else -> bi("${minutes / 60} 小时 ${minutes % 60} 分钟", "${minutes / 60} h ${minutes % 60} min")
 }
 
 private fun formatCloudUsage(stats: PracticeStats): String {
