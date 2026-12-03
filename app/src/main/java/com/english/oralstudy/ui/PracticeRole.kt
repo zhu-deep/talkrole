@@ -11,7 +11,7 @@ import com.english.oralstudy.util.bi
  *
  * 英文名不跟音色走：云端和离线的音色不同，名字绑音色会在切引擎后前后不一致。
  * 说明文案里也不写具体音色名，音色统一在设置页那一处说明。
- * 文案中英两套，界面语言切换后由 bi() 取对应一版。
+ * 说明文案只写角色性格和设定，不写句数、纠错规则等操作细节；中英两套按界面语言切换。
  * 头像按练习语言切换：练中文用中国人外形头像，练英文用 Emma/Bella/Sky。
  */
 enum class PracticeRole(
@@ -21,8 +21,8 @@ enum class PracticeRole(
     val englishName: String,
     @DrawableRes private val avatarEnRes: Int,
     @DrawableRes private val avatarZhRes: Int,
-    private val introZh: List<String>,
-    private val introEn: List<String>
+    private val introZh: String,
+    private val introEn: String
 ) {
     TEACHER(
         id = Constants.CONV_MODE_TEACHER,
@@ -31,14 +31,8 @@ enum class PracticeRole(
         englishName = "Emma",
         avatarEnRes = R.drawable.avatar_emma,
         avatarZhRes = R.drawable.avatar_zh_teacher,
-        introZh = listOf(
-            "纠错并提供自然表达和简短解释，每轮 3–5 句。",
-            "适合：想弄清错误和改法。"
-        ),
-        introEn = listOf(
-            "Corrects errors with natural phrasing and a short reason. 3–5 sentences per turn.",
-            "Best if: you want clear corrections and explanations."
-        )
+        introZh = "亲切专业的口语老师，耐心指出错误，并解释更自然的说法。",
+        introEn = "A friendly, professional speaking teacher who points out errors and explains more natural phrasing."
     ),
     CLASSMATE(
         id = Constants.CONV_MODE_CLASSMATE,
@@ -47,14 +41,8 @@ enum class PracticeRole(
         englishName = "Bella",
         avatarEnRes = R.drawable.avatar_bella,
         avatarZhRes = R.drawable.avatar_zh_classmate,
-        introZh = listOf(
-            "像同学一样聊日常，用自然表达接话，每轮 2–4 句。",
-            "适合：想轻松开口。"
-        ),
-        introEn = listOf(
-            "Chats like a classmate about everyday topics. 2–4 sentences per turn.",
-            "Best if: you want relaxed speaking practice."
-        )
+        introZh = "热心开朗的同学，像下课聊天一样陪你练日常口语。",
+        introEn = "A warm, outgoing classmate who practices everyday speaking with you like a chat after class."
     ),
     FRIEND(
         id = Constants.CONV_MODE_FRIEND,
@@ -63,37 +51,18 @@ enum class PracticeRole(
         englishName = "Sky",
         avatarEnRes = R.drawable.avatar_sky,
         avatarZhRes = R.drawable.avatar_zh_friend,
-        introZh = listOf(
-            "像朋友发消息，口语自然，每轮 1–3 句。默认不直接纠错，用正确说法接话。",
-            "适合：练日常聊天。"
-        ),
-        introEn = listOf(
-            "Casual, natural chat. 1–3 sentences per turn. Defaults to modeling correct phrasing without direct corrections.",
-            "Best if: you want everyday conversation practice."
-        )
+        introZh = "随和的朋友，用轻松自然的口气和你聊日常。",
+        introEn = "A relaxed friend who chats about everyday life in a casual, natural voice."
     );
 
     val label: String get() = bi(labelZh, labelEn)
     val avatar: Int get() = if (AppSettings.chinesePractice) avatarZhRes else avatarEnRes
     val intro: List<String>
-        get() = when {
-            this == FRIEND && AppSettings.chinesePractice ->
-                if (AppSettings.uiLanguage == AppSettings.LANG_EN) friendChinesePracticeEn else friendChinesePracticeZh
-            AppSettings.uiLanguage == AppSettings.LANG_EN -> introEn
-            else -> introZh
-        }
+        get() = listOf(if (AppSettings.uiLanguage == AppSettings.LANG_EN) introEn else introZh)
+
     val displayName: String get() = "$label · $englishName"
 
     companion object {
-        private val friendChinesePracticeZh = listOf(
-            "像朋友发消息，口语自然，每轮 1–3 句。默认不直接纠错，用正确说法接话。",
-            "适合：练日常中文聊天。"
-        )
-        private val friendChinesePracticeEn = listOf(
-            "Casual, natural Chinese chat. 1–3 sentences per turn. Defaults to modeling correct phrasing without direct corrections.",
-            "Best if: you want everyday Chinese conversation practice."
-        )
-
         fun of(id: String?): PracticeRole = entries.firstOrNull { it.id == id } ?: TEACHER
     }
 }

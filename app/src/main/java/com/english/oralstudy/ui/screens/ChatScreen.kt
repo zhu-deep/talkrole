@@ -159,6 +159,8 @@ fun ChatScreen(
 
     // 语音输入入口已下线；底层 STT/AudioRecorder 能力暂时保留，供以后恢复。
     var showSettings by remember { mutableStateOf(false) }
+    // 设置页返回后重新读一次：Key 是加密存储，不是可观察状态
+    val hasChatKey = remember(showSettings) { AppSettings.apiKey.isNotBlank() }
     var drawerInfo by remember { mutableStateOf<DrawerInfo?>(null) }
     var langMenuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -166,6 +168,11 @@ fun ChatScreen(
     var showPasteDialog by remember { mutableStateOf(false) }
     // 追加编辑的目标文档；非 null 时全屏打开追加页
     var appendTarget by remember { mutableStateOf<Document?>(null) }
+    // 文体推荐条：换文档或换推荐类型时重新出现；用户点关闭后本次不再打扰
+    var dismissedModeSuggestion by remember(
+        uiState.uploadedFileName,
+        uiState.recommendedPracticeMode
+    ) { mutableStateOf(false) }
     // 等待系统保存框返回的导出内容（文件名 to 正文）
     var pendingExport by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -415,11 +422,11 @@ fun ChatScreen(
 
                         Spacer(modifier = Modifier.height(20.dp))
 
-                    // ========== 2. 练习模式 ==========
+                    // ========== 2. 练习目标 ==========
                         DrawerStaggerItem(visible = drawerOpen, index = 1) {
                         Column {
                         DrawerSectionHeader(
-                            text = bi("练习模式", "Practice modes"),
+                            text = bi("练习目标", "Practice goal"),
                             expanded = practiceExpanded,
                             onToggle = { practiceExpanded = !practiceExpanded }
                         )
@@ -439,8 +446,8 @@ fun ChatScreen(
                             DrawerStaggerItem(visible = practiceExpanded, index = 0) {
                             DrawerChoiceItem(
                                 icon = Icons.Outlined.ChatBubbleOutline,
-                                title = bi("角色对话", "Role-play"),
-                                desc = bi("扮演文中角色，围绕原文情节聊", "Play the text's roles around its plot"),
+                                title = bi("课文带练", "Text practice"),
+                                desc = bi("按课文顺序练熟，先纠错", "Work through the text in order; errors first"),
                                 accent = Color(0xFF3B82F6),
                                 selected = uiState.practiceMode == "conversation",
                                 onClick = {
@@ -449,11 +456,15 @@ fun ChatScreen(
                                 },
                                 onInfoClick = {
                                     drawerInfo = DrawerInfo(
-                                        bi("角色对话", "Role-play"),
+                                        bi("课文带练", "Text practice"),
                                         listOf(
                                             bi(
-                                                "扮演文中角色，围绕原文情节自然对话；可使用关键原句，但不要求逐句背诵。",
-                                                "Play the text's roles naturally around its plot. Key lines may be reused, but memorized recitation is not required."
+                                                "目标：把课文里的句子练熟。AI 按练习顺序带你过当前内容，发现错误先纠错，再继续。",
+                                                "Goal: get comfortable with the text's sentences. The AI works through the current content in order, corrects errors first, then continues."
+                                            ),
+                                            bi(
+                                                "英文按覆盖点推进，中文按教学单元和角色轮次推进；对话体也按这个节奏练，不是完全自由地演角色。",
+                                                "English advances by coverage points; Chinese advances by teaching units and role turns. Dialogue texts follow the same drill rather than fully free role-play."
                                             )
                                         )
                                     )
@@ -463,8 +474,8 @@ fun ChatScreen(
                             DrawerStaggerItem(visible = practiceExpanded, index = 1) {
                             DrawerChoiceItem(
                                 icon = Icons.Outlined.Forum,
-                                title = bi("主题讨论", "Discussion"),
-                                desc = bi("围绕文中主题，表达自己的观点", "Discuss the text's theme and share your views"),
+                                title = bi("讨论课文", "Discuss the text"),
+                                desc = bi("围绕内容聊观点和感受", "Talk about ideas and reactions"),
                                 accent = Color(0xFF8B5CF6),
                                 selected = uiState.practiceMode == "discuss",
                                 onClick = {
@@ -473,11 +484,15 @@ fun ChatScreen(
                                 },
                                 onInfoClick = {
                                     drawerInfo = DrawerInfo(
-                                        bi("主题讨论", "Discussion"),
+                                        bi("讨论课文", "Discuss the text"),
                                         listOf(
                                             bi(
-                                                "围绕文中主题讨论，可加入自己的观点和经历。",
-                                                "Discuss the text's theme and add your own views or experience."
+                                                "目标：理解内容并表达自己的看法。AI 围绕课文主题、人物或观点和你讨论，可加入自己的经历。",
+                                                "Goal: understand the content and express your views. The AI discusses the text's theme, characters or ideas with you, and you can add your own experience."
+                                            ),
+                                            bi(
+                                                "不要求逐句覆盖，适合文章、新闻、观点类材料；对话体也可以用它聊人物和主题。",
+                                                "It does not require sentence-by-sentence coverage. It suits articles, news and opinion pieces; dialogue texts can also be discussed this way."
                                             )
                                         )
                                     )
@@ -487,8 +502,8 @@ fun ChatScreen(
                             DrawerStaggerItem(visible = practiceExpanded, index = 2) {
                             DrawerChoiceItem(
                                 icon = Icons.Outlined.Explore,
-                                title = bi("自由对话练习", "Free talk"),
-                                desc = bi("不使用文档，自由聊任何话题", "Chat freely without a document"),
+                                title = bi("自由聊天", "Free chat"),
+                                desc = bi("有课文聊单元，无课文随便聊", "Unit chat, or free chat"),
                                 accent = Color(0xFFF59E0B),
                                 selected = uiState.practiceMode == "free",
                                 onClick = {
@@ -497,11 +512,15 @@ fun ChatScreen(
                                 },
                                 onInfoClick = {
                                     drawerInfo = DrawerInfo(
-                                        bi("自由对话练习", "Free talk"),
+                                        bi("自由聊天", "Free chat"),
                                         listOf(
                                             bi(
-                                                "不使用文档，按当前角色自由聊任何话题。",
-                                                "Chat with the current role on any topic, without a document."
+                                                "目标：自由练口语。有课文时，围绕当前教学单元聊，按角色轮次自动进入下一单元；走完所选范围后自然收住，不重新开始。",
+                                                "Goal: free speaking practice. With a text, chat around the current unit and move to the next unit after the role's turns; when the selected range is finished, close naturally without restarting."
+                                            ),
+                                            bi(
+                                                "没有课文时，不绑定课文，按当前角色随便聊任何话题。",
+                                                "Without a text, chat with the current role on any topic."
                                             )
                                         )
                                     )
@@ -929,6 +948,21 @@ fun ChatScreen(
                     }
                 }
 
+                val suggestedMode = uiState.recommendedPracticeMode
+                if (suggestedMode != null &&
+                    suggestedMode != uiState.practiceMode &&
+                    uiState.practiceMode != "free" &&
+                    uiState.uploadedFileName != null &&
+                    !dismissedModeSuggestion
+                ) {
+                    ModeSuggestionCard(
+                        suggestedMode = suggestedMode,
+                        onApply = { viewModel.setPracticeMode(suggestedMode) },
+                        onDismiss = { dismissedModeSuggestion = true },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1001,7 +1035,8 @@ fun ChatScreen(
 
                         items(uiState.messages) { message ->
                             val isAssistant = message.role == "assistant"
-                            val isPlaying = isAssistant && uiState.speakingMessage == message.content
+                            val isPlaying = uiState.speakingMessage == message.content &&
+                                uiState.speakingIsUser == !isAssistant
                             val isPaused = isPlaying && uiState.speakingPaused
                             ChatBubble(
                                 message = message.content,
@@ -1010,15 +1045,16 @@ fun ChatScreen(
                                 isPaused = isPaused,
                                 sourceLabel = if (isPlaying) uiState.speakingSource else null,
                                 avatarRes = if (isAssistant) PracticeRole.of(uiState.conversationMode).avatar else null,
-                                onSpeakClick = if (isAssistant) {
-                                    {
-                                        when {
-                                            isPaused -> viewModel.resumeSpeaking()
-                                            isPlaying -> viewModel.pauseSpeaking()
-                                            else -> viewModel.speakText(message.content)
-                                        }
+                                onSpeakClick = {
+                                    when {
+                                        isPaused -> viewModel.resumeSpeaking()
+                                        isPlaying -> viewModel.pauseSpeaking()
+                                        else -> viewModel.speakText(
+                                            message.content,
+                                            isUser = !isAssistant
+                                        )
                                     }
-                                } else null
+                                }
                             )
                         }
 
@@ -1072,6 +1108,28 @@ fun ChatScreen(
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
+
+                if (!hasChatKey) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = bi(
+                                "尚未配置 AI 对话密钥，发送前请先填写",
+                                "AI chat key is not set. Add it before sending."
+                            ),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showSettings = true }) {
+                            Text(bi("去设置", "Settings"), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier
@@ -1204,7 +1262,7 @@ fun ChatScreen(
         onDismiss = { viewModel.hideStatistics() }
     )
 
-    // 抽屉里各项的详细说明弹窗：练习模式 / 陪练角色 / 外观，点右侧问号打开
+    // 抽屉里各项的详细说明弹窗：练习目标 / 陪练角色 / 外观，点右侧问号打开
     drawerInfo?.let { info ->
         AlertDialog(
             onDismissRequest = { drawerInfo = null },
@@ -1226,6 +1284,66 @@ fun ChatScreen(
                 }
             }
         )
+    }
+}
+
+/**
+ * 导入课文后的目标推荐条：只提示，不自动切换；用户可一键切换或关闭。
+ * 文体判断不可靠，所以文案只给建议，不替用户做决定。
+ */
+@Composable
+private fun ModeSuggestionCard(
+    suggestedMode: String,
+    onApply: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isConversation = suggestedMode == "conversation"
+    val title = if (isConversation) {
+        bi("检测到对话", "Dialogue detected")
+    } else {
+        bi("这篇更像文章", "Looks like an article")
+    }
+    val desc = if (isConversation) {
+        bi("试试「课文带练」，按原文顺序练熟。", "Try \"Text practice\" to work through the text in order.")
+    } else {
+        bi("试试「讨论课文」，聊观点和感受。", "Try \"Discuss the text\" to talk about ideas and feelings.")
+    }
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = desc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
+                )
+            }
+            TextButton(onClick = onApply) {
+                Text(bi("切换", "Switch"))
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = bi("关闭推荐", "Dismiss suggestion"),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
     }
 }
 

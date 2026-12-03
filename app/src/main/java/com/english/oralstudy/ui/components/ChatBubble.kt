@@ -54,7 +54,7 @@ import com.english.oralstudy.util.bi
  *
  * @param message 消息内容
  * @param isUser 是否用户消息
- * @param onSpeakClick 朗读/暂停按钮点击回调（仅 AI 消息显示）
+ * @param onSpeakClick 朗读/暂停按钮点击回调（AI 与用户消息都显示）
  * @param isPlaying 当前气泡是否正在朗读（驱动暂停图标与光晕）
  * @param isPaused 是否停在暂停位置（图标切回播放，再点从原处继续）
  * @param sourceLabel 朗读来源提示（如「云端·情感·老师」），仅播放态显示
@@ -158,8 +158,8 @@ fun ChatBubble(
                         )
                     }
 
-                    // AI 消息：喇叭内嵌气泡左下角，播放时切暂停图标并显示朗读来源
-                    if (!isUser && onSpeakClick != null) {
+                    // 喇叭内嵌气泡左下角，播放时切暂停图标并显示朗读来源
+                    if (onSpeakClick != null) {
                         val interactionSource = remember { MutableInteractionSource() }
                         val pressed by interactionSource.collectIsPressedAsState()
                         val scale by animateFloatAsState(

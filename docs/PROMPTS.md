@@ -12,7 +12,7 @@
 | 练习范围：课文对话 / 讨论 / 自由聊天 | `Constants.kt` → `EN_SCOPE_CONVERSATION_RULE`、`SCOPE_DISCUSS_RULE`、`SCOPE_FREE_RULE`；中文对应 `ZH_SCOPE_CONVERSATION_RULE` |
 | 难度（入门 / 初级 / 中级 / 高级） | `Constants.kt` → `EN_DIFFICULTY_PROMPT_*`、`ZH_DIFFICULTY_PROMPT_*` |
 | 纠错严格度（宽松 / 标准 / 严格） | `Constants.kt` → `EN_STRICTNESS_*_PROMPT`、`ZH_STRICTNESS_*_PROMPT` |
-| 回复顺序（先纠错再课文） | `Constants.kt` → `EN_REPLY_ORDER_RULE` |
+| 回复顺序（先纠错再课文） | `Constants.kt` → `EN_REPLY_ORDER_RULE`、`ZH_REPLY_ORDER_RULE` |
 | 语言规则、缩写规则、覆盖规则 | `Constants.kt` → `EN_LANGUAGE_RULE_*`、`ZH_LANGUAGE_RULE_*`、`*_NO_ABBREVIATION_RULE`、`*_COVERAGE_RULE` |
 | 动态单元 / 覆盖窗口 / 收尾规则 | `PromptSet.kt` → `unitRule`、`englishCoverageRule`、`englishCompletionRule`、`unitTurnRule` |
 | 运行时句数硬上限、窗口内容、已问问题 | `ChatViewModel.kt` |
@@ -39,11 +39,11 @@
 - 宽松：一轮最多 1 处重大错误；纠错说明与正确说法合在 1 句。
 - 标准：只纠 1 处最明显错误；说明和正确说法合在 1 句，并计入本轮句数。
 - 严格：最多 2 处，按严重程度取前 2 处；每处压成 1 句。
-- 纠错放在回复开头；难度块的句数优先于角色默认句数，空间不够时优先保留纠错。
+- 中英文纠错都放在回复开头；英文句数以难度块为准，中文句数以角色人设为准（中文难度只控词汇和句长），空间不够时优先保留纠错。
 
 ## 覆盖约束
 
-- 每个练习点单独一句，句内用双引号标 3–6 个关键词，便于校验覆盖。
+- 英文覆盖模式每个练习点单独一句，句内用双引号标 3–6 个关键词，便于校验覆盖；入门每轮 2 个点，其他难度 3 个点。
 - 不要在同一句里既转述又引用同一内容（禁止 X 和 "X"）。
 - 按顺序覆盖；本轮覆盖不完就少覆盖，不能跳过未覆盖的点，也不能提前进入下一窗口。
 

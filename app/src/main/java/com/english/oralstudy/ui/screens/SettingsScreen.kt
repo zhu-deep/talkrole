@@ -1168,8 +1168,9 @@ private fun strictnessInfo(): SettingsInfo {
             bi("纠错严格度", "Correction strictness"),
             listOf(
                 bi("宽松：每轮最多 1 处，只纠影响理解的大错。", "Lenient: up to 1 major error per turn."),
-                bi("标准：每轮最多 2 处，纠正明显错误并简述原因。", "Standard: up to 2 clear errors per turn, with brief reasons."),
+                bi("标准：每轮最多 1 处，纠正明显错误并简述原因。", "Standard: up to 1 clear error per turn, with brief reasons."),
                 bi("严格：每轮最多 2 处，也纠正不自然的表达。", "Strict: up to 2 errors per turn, including unnatural phrasing."),
+                bi("纠正放在回复开头，然后再进入课文内容。", "Corrections come at the start of the reply, before the passage content."),
                 bi("同一错误不重复纠正；入门难度固定使用宽松。", "Repeated mistakes are not corrected again. Beginner always uses Lenient."),
                 bi("纠错和解释都计入角色句数，装不下时最多增加 1 句。", "Corrections count toward the role's sentence limit, with at most one extra sentence.")
             )
@@ -1204,7 +1205,7 @@ private fun difficultyInfo(): SettingsInfo {
     return SettingsInfo(
         bi("难度选择", "Difficulty"),
         listOf(
-            bi("入门 ≈ A1：每轮 4–5 句，单句最多 12 词，A1 高频词。", "Beginner ≈ A1: 4–5 sentences per reply, up to 12 words per sentence, A1 high-frequency words."),
+            bi("入门 ≈ A1：每轮最多 4 句（无纠错时 3 句左右），单句最多 12 词，A1 高频词。", "Beginner ≈ A1: up to 4 sentences per reply (about 3 without corrections), up to 12 words per sentence, A1 high-frequency words."),
             bi("初级 ≈ A2：每轮 4–5 句，单句最多 20 词，可带从句和完成时。", "Elementary ≈ A2: 4–5 sentences per reply, up to 20 words per sentence, with clauses and perfect tenses."),
             bi("中级 ≈ B1–B2：每轮 4–6 句，单句最多 26 词，可用定语从句和被动。", "Intermediate ≈ B1–B2: 4–6 sentences per reply, up to 26 words per sentence, with relative clauses and passive voice."),
             bi("高级 ≈ B2–C1：每轮 4–7 句，单句最多 35 词，习语自然使用。", "Advanced ≈ B2–C1: 4–7 sentences per reply, up to 35 words per sentence, idioms used naturally."),
