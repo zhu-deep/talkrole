@@ -11,10 +11,12 @@
 | 角色陪练：老师 / 同学 / 朋友 | `Constants.kt` → `EN_LINE_TEACHER_PROMPT`、`EN_LINE_CLASSMATE_PROMPT`、`EN_LINE_FRIEND_PROMPT`；中文对应 `ZH_LINE_*` |
 | 练习范围：课文对话 / 讨论 / 自由聊天 | `Constants.kt` → `EN_SCOPE_CONVERSATION_RULE`、`SCOPE_DISCUSS_RULE`、`SCOPE_FREE_RULE`；中文对应 `ZH_SCOPE_CONVERSATION_RULE` |
 | 难度（入门 / 初级 / 中级 / 高级） | `Constants.kt` → `EN_DIFFICULTY_PROMPT_*`、`ZH_DIFFICULTY_PROMPT_*` |
+| 中文拼音开关 | `Constants.kt` → `ZH_PINYIN_RULE_ON`、`ZH_PINYIN_RULE_OFF`；开关值在 `AppSettings.chinesePinyin` |
 | 纠错严格度（宽松 / 标准 / 严格） | `Constants.kt` → `EN_STRICTNESS_*_PROMPT`、`ZH_STRICTNESS_*_PROMPT` |
 | 回复顺序（先纠错再课文） | `Constants.kt` → `EN_REPLY_ORDER_RULE`、`ZH_REPLY_ORDER_RULE` |
 | 语言规则、缩写规则、覆盖规则 | `Constants.kt` → `EN_LANGUAGE_RULE_*`、`ZH_LANGUAGE_RULE_*`、`*_NO_ABBREVIATION_RULE`、`*_COVERAGE_RULE` |
-| 动态单元 / 覆盖窗口 / 收尾规则 | `PromptSet.kt` → `unitRule`、`englishCoverageRule`、`englishCompletionRule`、`unitTurnRule` |
+| 动态单元 / 覆盖窗口 / 收尾规则 | `PromptSet.kt` → `unitRule`、`englishCoverageRule`、`chineseCoverageRule`、`englishCompletionRule`、`chineseCompletionRule`、`unitTurnRule` |
+| 纠错排版 / 进度状态标记 | `PromptSet.kt` → `correctionFormatRule`、`progressStatusRule` |
 | 运行时句数硬上限、窗口内容、已问问题 | `ChatViewModel.kt` |
 
 ## 拼装顺序
@@ -30,21 +32,34 @@
 7. 练习范围
 8. 难度
 9. 纠错严格度
-10. 回复顺序
-11. 稳定上下文（单元、范围、覆盖进度）
-12. 本轮动态内容（覆盖窗口、已问问题、参考句、句数硬上限）
+10. 纠错排版
+11. 回复顺序
+12. 进度状态标记（仅课文带练）
+13. 稳定上下文（单元、范围、覆盖进度）
+14. 本轮动态内容（覆盖窗口、已问问题、参考句、句数硬上限）
+
+## 拼音约束
+
+- 中文拼音由设置页独立开关控制，与老师/同学/朋友角色无关，默认开启。
+- 开启：三个角色给新表达和纠错示范句附拼音，每个表达只标一次。
+- 关闭：只写汉字；用户主动问读音时，只给被问词的拼音。
 
 ## 纠错约束
 
-- 宽松：一轮最多 1 处重大错误；纠错说明与正确说法合在 1 句。
-- 标准：只纠 1 处最明显错误；说明和正确说法合在 1 句，并计入本轮句数。
-- 严格：最多 2 处，按严重程度取前 2 处；每处压成 1 句。
-- 中英文纠错都放在回复开头；英文句数以难度块为准，中文句数以角色人设为准（中文难度只控词汇和句长），空间不够时优先保留纠错。
+- 宽松：一轮最多 1 处重大错误。
+- 标准：只纠 1 处最明显错误。
+- 严格：最多 2 处，按严重程度取前 2 处。
+- 纠错格式：错误说明一行，错误词/短语用括号；空一行，完整正确句独占一行并用括号包住；有多处时逐处分行。
+- 纠错都放在回复开头；中英文句数都以难度块为准，角色只决定语气，空间不够时少覆盖练习点，不省略完整正确句。
+- 课文知识要点和覆盖关键短语继续用双引号，不用括号。
 
 ## 覆盖约束
 
-- 英文覆盖模式每个练习点单独一句，句内用双引号标 3–6 个关键词，便于校验覆盖；入门每轮 2 个点，其他难度 3 个点。
+- 中英文覆盖模式每批最多 3 个点，实际数量取当前课/单元剩余点数；不足 3 个不跨单元凑数。
+- 每轮只练一批，批内每个点一句：英文用双引号标 3–6 个关键词，中文用双引号标 2–6 个汉字关键短语；最后问一个问题就停。
+- GO 后进入下一批；WAIT/FIX 留在当前批，不覆盖下一批。
+- 讨论和自由聊天仍按单元轮次推进。
 - 不要在同一句里既转述又引用同一内容（禁止 X 和 "X"）。
-- 按顺序覆盖；本轮覆盖不完就少覆盖，不能跳过未覆盖的点，也不能提前进入下一窗口。
+- 课文带练的进度由隐藏状态标记控制：只有 `GO` 才推进一批；`WAIT`/`FIX` 冻结，连续两次后第三轮示范并放行一批。
 
 修改提示词后，请同步更新 `docs/prompt-regression-tests.md`，并运行回归测试。

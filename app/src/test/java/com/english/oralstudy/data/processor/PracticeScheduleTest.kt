@@ -138,4 +138,79 @@ class PracticeScheduleTest {
         assertEquals(3, schedule.total)
         assertEquals("A bra.", schedule.sentences[1].text)
     }
+
+    @Test
+    fun chineseCoverageAdvancesThroughExactSentences() {
+        val schedule = build(
+            "小明每天早上七点起床。\n他先刷牙，然后吃早饭。",
+            mergeFragments = false
+        )
+
+        assertEquals(
+            0,
+            schedule.lastCoveredIndex("小明每天早上七点起床。", 0, 2, chinese = true)
+        )
+        assertEquals(
+            1,
+            schedule.lastCoveredIndex(
+                "小明每天早上七点起床。他先刷牙，然后吃早饭。",
+                0,
+                2,
+                chinese = true
+            )
+        )
+        assertNull(schedule.lastCoveredIndex("今天天气很好。", 0, 2, chinese = true))
+    }
+
+    @Test
+    fun chineseCoverageAcceptsParaphraseWithoutSkipping() {
+        val schedule = build(
+            "小明每天早上七点起床。\n他先刷牙，然后吃早饭。",
+            mergeFragments = false
+        )
+
+        assertEquals(
+            0,
+            schedule.lastCoveredIndex("小明每天七点起床。", 0, 2, chinese = true)
+        )
+        assertNull(
+            schedule.lastCoveredIndex("他先刷牙，然后吃早饭。", 0, 2, chinese = true)
+        )
+    }
+
+    @Test
+    fun mentionsBatchDistinguishesRelevantFromIrrelevantReply() {
+        val schedule = build(
+            "She took her cash card out.\nShe inserted the card into the slot.",
+            mergeFragments = true
+        )
+
+        assertTrue(schedule.mentionsBatch("She took her card out.", 0, 2, chinese = false))
+        assertFalse(schedule.mentionsBatch("Keep your cash.", 0, 2, chinese = false))
+        assertFalse(schedule.mentionsBatch("Oh", 0, 2, chinese = false))
+    }
+
+    @Test
+    fun mentionsBatchWorksForChinese() {
+        val schedule = build(
+            "他先刷牙，然后吃早饭。\n然后他去学校。",
+            mergeFragments = false
+        )
+
+        assertTrue(schedule.mentionsBatch("先刷牙", 0, 2, chinese = true))
+        assertFalse(schedule.mentionsBatch("我不知道", 0, 2, chinese = true))
+    }
+
+    @Test
+    fun chineseCoverageAcceptsQuotedKeyPhrase() {
+        val schedule = build(
+            "他先刷牙，然后吃早饭。",
+            mergeFragments = false
+        )
+
+        assertEquals(
+            0,
+            schedule.lastCoveredIndex("“先刷牙”之后呢？", 0, 1, chinese = true)
+        )
+    }
 }

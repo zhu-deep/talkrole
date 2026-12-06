@@ -41,6 +41,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.annotation.DrawableRes
 import com.english.oralstudy.util.bi
@@ -120,6 +124,9 @@ fun ChatBubble(
                     .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape)
             )
         }
+        val displayText = remember(message, isUser) {
+            if (isUser) AnnotatedString(message) else markCorrectionLines(message)
+        }
         Box(
             modifier = Modifier.widthIn(max = if (!isUser && avatarRes != null) 292.dp else 320.dp)
         ) {
@@ -152,7 +159,7 @@ fun ChatBubble(
                     // 长按选词、拖动扩选，系统菜单提供复制/全选（AI 与用户气泡都支持）
                     SelectionContainer {
                         Text(
-                            text = message,
+                            text = displayText,
                             color = textColor,
                             style = MaterialTheme.typography.bodyLarge
                         )
@@ -205,6 +212,26 @@ fun ChatBubble(
                 }
             }
         }
+    }
+}
+
+/** 纠错正确句独占一行并用括号包住；只加粗，不改变颜色或下划线 */
+private fun markCorrectionLines(message: String): AnnotatedString = buildAnnotatedString {
+    val lines = message.split('\n')
+    var offset = 0
+    lines.forEachIndexed { index, line ->
+        append(line)
+        val trimmed = line.trim()
+        val wrapped = trimmed.length >= 3 && (
+            (trimmed.startsWith("（") && trimmed.endsWith("）")) ||
+                (trimmed.startsWith("(") && trimmed.endsWith(")"))
+            )
+        if (wrapped) {
+            val start = offset + line.indexOf(trimmed)
+            addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, start + trimmed.length)
+        }
+        if (index < lines.lastIndex) append('\n')
+        offset += line.length + 1
     }
 }
 

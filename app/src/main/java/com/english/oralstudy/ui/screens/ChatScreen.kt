@@ -168,11 +168,6 @@ fun ChatScreen(
     var showPasteDialog by remember { mutableStateOf(false) }
     // 追加编辑的目标文档；非 null 时全屏打开追加页
     var appendTarget by remember { mutableStateOf<Document?>(null) }
-    // 文体推荐条：换文档或换推荐类型时重新出现；用户点关闭后本次不再打扰
-    var dismissedModeSuggestion by remember(
-        uiState.uploadedFileName,
-        uiState.recommendedPracticeMode
-    ) { mutableStateOf(false) }
     // 等待系统保存框返回的导出内容（文件名 to 正文）
     var pendingExport by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -407,8 +402,8 @@ fun ChatScreen(
                                                 "The AI replies in Mandarin and corrects you at the selected strictness, focusing on word order, measure words and 了/过. Switch the explanation language in the top bar."
                                             ),
                                             bi(
-                                                "老师模式会附拼音，但朗读时不会拼读拼音。",
-                                                "Teacher mode adds pinyin for reading; speech does not spell it out."
+                                                "拼音可在设置里单独开关，三个角色都生效；朗读时不会拼读拼音。",
+                                                "Pinyin can be toggled in Settings for all three roles; speech never spells it out."
                                             )
                                         )
                                     )
@@ -463,8 +458,8 @@ fun ChatScreen(
                                                 "Goal: get comfortable with the text's sentences. The AI works through the current content in order, corrects errors first, then continues."
                                             ),
                                             bi(
-                                                "英文按覆盖点推进，中文按教学单元和角色轮次推进；对话体也按这个节奏练，不是完全自由地演角色。",
-                                                "English advances by coverage points; Chinese advances by teaching units and role turns. Dialogue texts follow the same drill rather than fully free role-play."
+                                                "中英文都按覆盖点顺序推进，练到哪句就记到哪句；讨论和自由聊天才按教学单元和角色轮次推进。",
+                                                "Both languages advance by coverage points in order, so progress follows what you have actually practiced; only discussion and free chat advance by teaching unit and role turns."
                                             )
                                         )
                                     )
@@ -948,21 +943,6 @@ fun ChatScreen(
                     }
                 }
 
-                val suggestedMode = uiState.recommendedPracticeMode
-                if (suggestedMode != null &&
-                    suggestedMode != uiState.practiceMode &&
-                    uiState.practiceMode != "free" &&
-                    uiState.uploadedFileName != null &&
-                    !dismissedModeSuggestion
-                ) {
-                    ModeSuggestionCard(
-                        suggestedMode = suggestedMode,
-                        onApply = { viewModel.setPracticeMode(suggestedMode) },
-                        onDismiss = { dismissedModeSuggestion = true },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
-                }
-
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1284,66 +1264,6 @@ fun ChatScreen(
                 }
             }
         )
-    }
-}
-
-/**
- * 导入课文后的目标推荐条：只提示，不自动切换；用户可一键切换或关闭。
- * 文体判断不可靠，所以文案只给建议，不替用户做决定。
- */
-@Composable
-private fun ModeSuggestionCard(
-    suggestedMode: String,
-    onApply: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isConversation = suggestedMode == "conversation"
-    val title = if (isConversation) {
-        bi("检测到对话", "Dialogue detected")
-    } else {
-        bi("这篇更像文章", "Looks like an article")
-    }
-    val desc = if (isConversation) {
-        bi("试试「课文带练」，按原文顺序练熟。", "Try \"Text practice\" to work through the text in order.")
-    } else {
-        bi("试试「讨论课文」，聊观点和感受。", "Try \"Discuss the text\" to talk about ideas and feelings.")
-    }
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer
-        )
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Text(
-                    text = desc,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
-                )
-            }
-            TextButton(onClick = onApply) {
-                Text(bi("切换", "Switch"))
-            }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = bi("关闭推荐", "Dismiss suggestion"),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
     }
 }
 

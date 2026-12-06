@@ -31,7 +31,6 @@ import com.english.oralstudy.data.local.entity.Lesson
 import com.english.oralstudy.data.local.entity.Message
 import com.english.oralstudy.data.local.entity.UsageRecord
 import com.english.oralstudy.data.processor.DocumentProcessor
-import com.english.oralstudy.data.processor.PracticeModeAdvisor
 import com.english.oralstudy.data.processor.PracticeSchedule
 import com.english.oralstudy.data.processor.PracticeScheduleBuilder
 import com.english.oralstudy.data.settings.AppSettings
@@ -60,10 +59,49 @@ import retrofit2.HttpException
 private val NUMBERED_HEADING =
     Regex("""^\s*(第\s*\d+\s*[章节课]|Lesson\s+\d+|Unit\s+\d+)""", RegexOption.IGNORE_CASE)
 
-/** 英文课文每轮练习点数：入门 2 个，其他难度 3 个 */
-private const val ENGLISH_COVERAGE_WINDOW = 3
-private const val ENGLISH_COVERAGE_WINDOW_BEGINNER = 2
-private const val ENGLISH_COVERAGE_HISTORY_ROUNDS = 4
+private const val COVERAGE_HISTORY_ROUNDS = 4
+private const val MAX_COVERAGE_HOLDS = 3
+private const val COVERAGE_BATCH_SIZE = 3
+
+private data class BatchWindow(
+    val currentStart: Int,
+    val currentEnd: Int,
+    val nextStart: Int?,
+    val nextEnd: Int?
+)
+
+private val PRACTICE_STATUS_REGEX =
+    Regex("\\[\\[(GO|WAIT|FIX)]]", RegexOption.IGNORE_CASE)
+
+private fun practiceStatusOf(text: String): String? =
+    PRACTICE_STATUS_REGEX.find(text)?.groupValues?.get(1)?.uppercase()
+
+private fun stripPracticeStatus(text: String): String =
+    PRACTICE_STATUS_REGEX.replace(text, "").trimStart()
+
+/** 太短或明确的“不会/不知道”不算接上当前批，避免把下一批材料交给模型 */
+private fun looksLikeNonAnswer(text: String, chinese: Boolean): Boolean {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return true
+    if (chinese) {
+        val cjk = trimmed.count { it in '\u4e00'..'\u9fff' }
+        return cjk < 2 || listOf("不知道", "不会", "不懂", "随便", "不清楚").any { it in trimmed }
+    }
+    val words = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (words.size < 3) return true
+    val lower = trimmed.lowercase()
+    return listOf("i don't know", "i dont know", "no idea", "not sure", "don't understand", "dont understand")
+        .any { it in lower }
+}
+
+/** 模型偶尔会漏状态标记；出现独立括号句时按纠错处理，避免纠错轮直接推进 */
+private fun hasCorrectionLine(text: String): Boolean = text.lines().any { line ->
+    val trimmed = line.trim()
+    trimmed.length >= 3 && (
+        (trimmed.startsWith("（") && trimmed.endsWith("）")) ||
+            (trimmed.startsWith("(") && trimmed.endsWith(")"))
+        )
+}
 
 /**
  * 聊天界面 ViewModel
@@ -141,6 +179,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var practiceTurn: Int = 0
     // 英文窗口连续两轮没匹配到覆盖内容时，前进一个点，避免永久卡住
     private var coverageMisses: Int = 0
+    // 连续 WAIT/FIX 次数：达到上限后示范放行一个点，避免用户一直说不出而永久停住
+    private var coverageHolds: Int = 0
 
     // 对话历史（用于上下文组装）
     private var conversationHistory: List<Pair<String, String>> = emptyList() // (user, assistant)
@@ -325,10 +365,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (document.id == currentDocumentId) {
                     allLessons = db.lessonDao().getByDocumentIdSync(document.id)
                     allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
-                    _uiState.value = _uiState.value.copy(
-                        lessons = allLessons,
-                        recommendedPracticeMode = recommendedModeForCurrentDocument()
-                    )
+                    _uiState.value = _uiState.value.copy(lessons = allLessons)
                 }
                 val msg = if (added > 0) {
                     bi("已追加 $added 节", if (added == 1) "Added $added section" else "Added $added sections")
@@ -413,8 +450,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     lessons = allLessons,
                     messages = emptyList(),
                     currentPracticeSentence = null,
-                    selectedLessonIds = emptySet(),
-                    recommendedPracticeMode = recommendedModeForCurrentDocument()
+                    selectedLessonIds = emptySet()
                 )
             } catch (e: CancellationException) {
                 // 用户自己点的取消，不是故障，不弹错误。
@@ -475,6 +511,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         conversationProgress = 0
         practiceTurn = 0
         coverageMisses = 0
+        coverageHolds = 0
         // 同步到 UI 状态，否则选择器读到的 uiState.selectedLessonIds 永远为空，表现为"选不上"
         _uiState.value = _uiState.value.copy(selectedLessonIds = lessonIds)
         refreshProgressLabel()
@@ -511,12 +548,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         conversationProgress = 0
         practiceTurn = 0
         coverageMisses = 0
+        coverageHolds = 0
         _uiState.value = _uiState.value.copy(
             uploadedFileName = document.fileName,
             lessons = allLessons,
             currentPracticeSentence = null,
-            selectedLessonIds = selectedLessonIds,
-            recommendedPracticeMode = recommendedModeForCurrentDocument()
+            selectedLessonIds = selectedLessonIds
         )
         refreshProgressLabel()
     }
@@ -533,12 +570,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         conversationProgress = 0
         practiceTurn = 0
         coverageMisses = 0
+        coverageHolds = 0
         _uiState.value = _uiState.value.copy(
             uploadedFileName = null,
             lessons = emptyList(),
             selectedLessonIds = emptySet(),
-            currentPracticeSentence = null,
-            recommendedPracticeMode = null
+            currentPracticeSentence = null
         )
         refreshProgressLabel()
     }
@@ -561,21 +598,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return practiceSchedule
     }
 
-    /** 只做推荐，不自动切模式：文体判断是启发式的，用户仍可自己选 */
-    private fun recommendedModeForCurrentDocument(): String? {
-        val sample = buildString {
-            for (chunk in allChunks) {
-                if (length >= 30_000) break
-                append(chunk.content).append('\n')
-            }
+    /** 课文对话两种语言都走“覆盖窗口”进度；讨论和自由聊天仍按单元/轮次推进 */
+    private fun isCoverageMode(): Boolean = practiceMode == "conversation"
+
+    private fun isEnglishCoverage(): Boolean =
+        _uiState.value.practiceLanguage == PracticeLanguage.EN && isCoverageMode()
+
+    private fun isChineseCoverage(): Boolean =
+        _uiState.value.practiceLanguage == PracticeLanguage.ZH && isCoverageMode()
+
+    /** 每批最多 3 个点，且当前批绝不跨教学单元；下一批用于 GO 后继续 */
+    private fun batchWindow(schedule: PracticeSchedule, progress: Int): BatchWindow? {
+        if (schedule.units.isEmpty()) return null
+        val unitIndex = currentUnitIndex(schedule)
+        val unit = schedule.units.getOrNull(unitIndex) ?: return null
+        val currentStart = progress.coerceIn(unit.startSentence, unit.endSentenceExclusive - 1)
+        val currentEnd = (currentStart + COVERAGE_BATCH_SIZE).coerceAtMost(unit.endSentenceExclusive)
+        val nextUnit = schedule.units.getOrNull(unitIndex + 1)
+        val nextStart: Int?
+        val nextEnd: Int?
+        if (currentEnd < unit.endSentenceExclusive) {
+            nextStart = currentEnd
+            nextEnd = (currentEnd + COVERAGE_BATCH_SIZE).coerceAtMost(unit.endSentenceExclusive)
+        } else if (nextUnit != null) {
+            nextStart = nextUnit.startSentence
+            nextEnd = (nextUnit.startSentence + COVERAGE_BATCH_SIZE)
+                .coerceAtMost(nextUnit.endSentenceExclusive)
+        } else {
+            nextStart = null
+            nextEnd = null
         }
-        return PracticeModeAdvisor.recommend(sample)
+        return BatchWindow(currentStart, currentEnd, nextStart, nextEnd)
     }
 
-    /** 英文课文对话走“覆盖窗口”进度；中文暂不改 */
-    private fun isEnglishCoverage(): Boolean =
-        _uiState.value.practiceLanguage == PracticeLanguage.EN &&
-            practiceMode == "conversation"
+    private fun replySentenceCap(strictnessKey: String): Int = when (AppSettings.difficulty) {
+        Constants.DIFFICULTY_BEGINNER -> 4
+        Constants.DIFFICULTY_ELEMENTARY ->
+            if (strictnessKey == AppSettings.STRICTNESS_STRICT) 6 else 5
+        Constants.DIFFICULTY_INTERMEDIATE -> 6
+        else -> 7
+    }
 
     /**
      * 进度提示：小范围整段注入时聊天模式显示「全篇」，跟读按句显示当前位置；
@@ -584,7 +646,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun progressLabel(): String? {
         val schedule = currentSchedule() ?: return null
         if (schedule.total == 0) return null
-        if (isEnglishCoverage()) {
+        if (isCoverageMode()) {
             val percent = conversationProgress * 100 / schedule.total
             val sentenceIndex = conversationProgress.coerceIn(0, schedule.total - 1)
             val sentence = schedule.sentences[sentenceIndex]
@@ -709,6 +771,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             Constants.practiceTurnsFor(_uiState.value.conversationMode) - 1
         )
         coverageMisses = 0
+        coverageHolds = 0
         refreshProgressLabel()
         currentConversationId = conversation.id
         val messages = db.messageDao().getByConversationIdSync(conversation.id)
@@ -806,9 +869,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 var coverageNext: Int? = null
                 var unitRule: String? = null
                 var unitTurnRule: String? = null
+                val coverageMode = isCoverageMode()
                 var englishCoverage = false
+                var chineseCoverage = false
                 var coverageStart = 0
                 var coverageEnd = 0
+                var coverageBatchEnd = 0
+                var coverageNextStart = 0
+                var coverageNextEnd = 0
+                var coverageNextWithheld = false
                 if (schedule != null && schedule.total > 0) {
                     when {
                         practiceMode == "shadowing" -> {
@@ -817,31 +886,81 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             passageInSystem = true
                             coverageNext = (index + 1).coerceAtMost(schedule.total)
                         }
-                        isEnglishCoverage() -> {
-                            englishCoverage = true
+                        isEnglishCoverage() || isChineseCoverage() -> {
+                            englishCoverage = isEnglishCoverage()
+                            chineseCoverage = isChineseCoverage()
                             if (conversationProgress >= schedule.total) {
-                                unitRule = prompts.englishCompletionRule()
+                                unitRule = if (chineseCoverage) {
+                                    prompts.chineseCompletionRule()
+                                } else {
+                                    prompts.englishCompletionRule()
+                                }
                                 coverageStart = schedule.total
                                 coverageEnd = schedule.total
+                                coverageBatchEnd = schedule.total
                             } else {
-                                coverageStart = conversationProgress.coerceAtLeast(0)
-                                val coverageWindow = if (AppSettings.difficulty == Constants.DIFFICULTY_BEGINNER) {
-                                    ENGLISH_COVERAGE_WINDOW_BEGINNER
-                                } else {
-                                    ENGLISH_COVERAGE_WINDOW
-                                }
-                                coverageEnd = (coverageStart + coverageWindow)
-                                    .coerceAtMost(schedule.total)
-                                val points = schedule.sentences.subList(coverageStart, coverageEnd)
-                                passageText = points.mapIndexed { index, point ->
-                                    "${coverageStart + index + 1}. ${point.text}"
-                                }.joinToString("\n")
-                                unitRule = prompts.englishCoverageRule(
-                                    _uiState.value.conversationMode,
-                                    coverageStart + 1,
-                                    coverageEnd,
-                                    schedule.total
+                                val batch = batchWindow(schedule, conversationProgress) ?: return@launch
+                                coverageStart = batch.currentStart
+                                coverageEnd = batch.currentEnd
+                                coverageBatchEnd = batch.currentEnd
+                                val hasNextBatch = batch.nextStart != null && batch.nextEnd != null
+                                val learnerEngaged = !looksLikeNonAnswer(userInput, chineseCoverage) &&
+                                    schedule.mentionsBatch(
+                                        userInput,
+                                        batch.currentStart,
+                                        batch.currentEnd,
+                                        chineseCoverage,
+                                        minHits = 1
+                                    )
+                                val includeNext = hasNextBatch && learnerEngaged
+                                coverageNextWithheld = hasNextBatch && !includeNext
+                                coverageNextStart = if (includeNext) batch.nextStart ?: 0 else 0
+                                coverageNextEnd = if (includeNext) batch.nextEnd ?: 0 else 0
+                                val currentPoints = schedule.sentences.subList(
+                                    batch.currentStart,
+                                    batch.currentEnd
                                 )
+                                val nextPoints = if (includeNext) {
+                                    schedule.sentences.subList(coverageNextStart, coverageNextEnd)
+                                } else {
+                                    emptyList()
+                                }
+                                passageText = buildString {
+                                    if (chineseCoverage) {
+                                        appendLine("当前批次（WAIT/FIX 时本轮只练这一批）：")
+                                    } else {
+                                        appendLine("Current batch (practice only this batch on WAIT/FIX):")
+                                    }
+                                    currentPoints.forEachIndexed { index, point ->
+                                        appendLine("${batch.currentStart + index + 1}. ${point.text}")
+                                    }
+                                    if (nextPoints.isNotEmpty()) {
+                                        appendLine()
+                                        if (chineseCoverage) {
+                                            appendLine("下一批次（只有 GO 且我已回答时才练，WAIT/FIX 不要碰）：")
+                                        } else {
+                                            appendLine("Next batch (only on GO after the learner answered the current batch; never on WAIT/FIX):")
+                                        }
+                                        nextPoints.forEachIndexed { index, point ->
+                                            appendLine("${coverageNextStart + index + 1}. ${point.text}")
+                                        }
+                                    }
+                                }.trimEnd()
+                                unitRule = if (chineseCoverage) {
+                                    prompts.chineseCoverageRule(
+                                        _uiState.value.conversationMode,
+                                        coverageStart + 1,
+                                        coverageEnd,
+                                        schedule.total
+                                    )
+                                } else {
+                                    prompts.englishCoverageRule(
+                                        _uiState.value.conversationMode,
+                                        coverageStart + 1,
+                                        coverageEnd,
+                                        schedule.total
+                                    )
+                                }
                             }
                         }
                         else -> {
@@ -883,7 +1002,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 // 参考片段：只在没拿到全文/整句时补检索，避免和练习段落重复计费
-                val referenceText = if (schedule == null || passageInSystem || englishCoverage) {
+                val referenceText = if (schedule == null || passageInSystem || coverageMode) {
                     ""
                 } else {
                     val searchChunks = if (selectedLessonIds.isEmpty()) {
@@ -934,11 +1053,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     appendLine()
                     appendLine(difficultyPrompt)
                     appendLine()
+                    if (_uiState.value.practiceLanguage == PracticeLanguage.ZH) {
+                        appendLine(
+                            if (AppSettings.chinesePinyin) Constants.ZH_PINYIN_RULE_ON
+                            else Constants.ZH_PINYIN_RULE_OFF
+                        )
+                        appendLine()
+                    }
                     append(strictnessPrompt)
+                    appendLine()
+                    appendLine()
+                    append(prompts.correctionFormatRule())
                     if (prompts.replyOrder.isNotEmpty()) {
                         appendLine()
                         appendLine()
                         append(prompts.replyOrder)
+                    }
+                    if (coverageMode) {
+                        appendLine()
+                        appendLine()
+                        append(prompts.progressStatusRule())
                     }
                 }
 
@@ -950,8 +1084,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         appendLine("当前练习范围：$rangeText")
                         appendLine()
                         appendLine(unitRule ?: prompts.coverageRule)
-                        // 英文覆盖窗口不注目录，避免模型按章名跳到别的章节
-                        val outlineText = if (englishCoverage) "" else prompts.outline(schedule.outline)
+                        // 覆盖窗口不注目录，避免模型按章名跳到别的章节
+                        val outlineText = if (coverageMode) "" else prompts.outline(schedule.outline)
                         if (outlineText.isNotEmpty()) {
                             appendLine()
                             appendLine(outlineText)
@@ -974,32 +1108,73 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 变化内容放在最后一轮用户消息里，历史前缀保持不变，缓存仍然命中
                 val dynamicPrefix = buildString {
+                    if (coverageMode) {
+                        appendLine(if (_uiState.value.practiceLanguage == PracticeLanguage.ZH) {
+                            "本轮回复第一行只写 [[GO]]、[[WAIT]] 或 [[FIX]] 之一，程序会删除，不要解释。"
+                        } else {
+                            "Start this reply with exactly one of [[GO]], [[WAIT]] or [[FIX]]; the app removes it, so do not explain it."
+                        })
+                        appendLine()
+                    }
                     unitTurnRule?.let {
                         appendLine(it)
                         appendLine()
                     }
                     if (englishCoverage && passageText.isNotEmpty()) {
                         val totalPoints = schedule?.total ?: 0
-                        appendLine(
-                            "Practice window (points ${coverageStart + 1}-$coverageEnd of $totalPoints). " +
-                                "Cover as many numbered points below as the reply allows, in order: one sentence per point, with a 3-6 word key phrase quoted inside that sentence. " +
-                                "Do not repeat the same content inside and outside the quotes (never write X and \"X\"), and do not pack several points into one sentence. " +
-                                "If covering all of them would conflict with the correction or difficulty rules, follow those first and cover fewer points; never skip a point. " +
-                                "This is the only material for this reply:"
-                        )
-                        appendLine(passageText)
-                        appendLine()
-                        val maxReplySentences = when (AppSettings.difficulty) {
-                            Constants.DIFFICULTY_BEGINNER -> 4
-                            Constants.DIFFICULTY_ELEMENTARY ->
-                                if (strictnessKey == AppSettings.STRICTNESS_STRICT) 6 else 5
-                            Constants.DIFFICULTY_INTERMEDIATE -> 6
-                            else -> 7
+                        val nextInfo = when {
+                            coverageNextStart > 0 ->
+                                "next batch points ${coverageNextStart + 1}-$coverageNextEnd"
+                            coverageNextWithheld ->
+                                "next batch withheld because the learner's reply did not engage the current batch"
+                            else -> "no next batch"
                         }
                         appendLine(
+                            "Practice batches (current points ${coverageStart + 1}-$coverageEnd of $totalPoints; $nextInfo). " +
+                                "WAIT/FIX: practice only the current batch. GO: briefly acknowledge the learner's previous answer, then practice only the next batch; if there is genuinely no next batch, close instead. " +
+                                "Never practice both batches in one reply, never cover more than the next batch, and never split a batch across a lesson boundary. " +
+                                "For every point in the active batch write one sentence with a 3-6 word key phrase quoted inside it; ask one question at the end, then stop."
+                        )
+                        if (coverageNextWithheld) {
+                            appendLine(
+                                "The next batch is withheld this turn: do not cover it, do not quote it and do not close. " +
+                                    "Stay on the same unanswered question: rephrase it more simply, or give a correct model answer on its own line in parentheses and ask the learner to repeat it. Do not advance."
+                            )
+                        }
+                        appendLine(passageText)
+                        appendLine()
+                        val maxReplySentences = replySentenceCap(strictnessKey)
+                        appendLine(
                             "Reply length: at most $maxReplySentences sentences total this turn, including any correction and question. " +
-                                "Do not add a separate greeting, opener, praise or summary sentence; fold a short reaction into the first sentence. " +
-                                "Cover only the numbered points in this window and do not add details from the next point."
+                                "Do not add a separate greeting, opener, praise or summary sentence; fold a short reaction into the first sentence."
+                        )
+                        appendLine()
+                    } else if (chineseCoverage && passageText.isNotEmpty()) {
+                        val totalPoints = schedule?.total ?: 0
+                        val nextInfo = when {
+                            coverageNextStart > 0 ->
+                                "下一批第 ${coverageNextStart + 1}-$coverageNextEnd 点"
+                            coverageNextWithheld ->
+                                "下一批暂不提供，因为我上一句没有接上当前批"
+                            else -> "没有下一批"
+                        }
+                        appendLine(
+                            "练习批次（当前批第 ${coverageStart + 1}-$coverageEnd 点，共 $totalPoints 点；$nextInfo）。" +
+                                "WAIT/FIX 时只练当前批；GO 时先简短回应我上一句，再只练下一批；确实没有下一批才收尾。" +
+                                "绝不把两批放在同一轮，绝不覆盖超过下一批，也绝不把同一批拆到两个课/单元。" +
+                                "给当前批每个点写一句短句，句内用双引号标一个 2-6 字关键短语，最后问一个问题后停下。"
+                        )
+                        if (coverageNextWithheld) {
+                            appendLine(
+                                "下一批本轮暂不提供：不要覆盖、不要引用、也不要收尾。" +
+                                    "留在我刚才没答上的同一个问题上：换一种更简单的问法，或给一个正确回答的示范句（单独一行、用括号包住）让我跟读；不要推进。"
+                            )
+                        }
+                        appendLine(passageText)
+                        appendLine()
+                        appendLine(
+                            "本轮回复总句数最多 ${replySentenceCap(strictnessKey)} 句，纠错和问题都算；" +
+                                "不要在开头单独写问候、夸奖或总结，把简短回应并进第一句。"
                         )
                         appendLine()
                     } else if (!passageInSystem && passageText.isNotEmpty()) {
@@ -1011,11 +1186,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         appendLine(passageText)
                         appendLine()
                     }
-                    if (englishCoverage) {
+                    if (coverageMode) {
                         val recentQuestions =
                             if (askedQuestionsConversationId == currentConversationId) askedQuestions else emptyList()
                         if (recentQuestions.isNotEmpty()) {
-                            appendLine("Already asked in this practice — do not ask these again or rephrase them:")
+                            appendLine(if (_uiState.value.practiceLanguage == PracticeLanguage.ZH) {
+                                "本轮练习已经问过的问题——不要重复，也不要换个说法再问："
+                            } else {
+                                "Already asked in this practice — do not ask these again or rephrase them:"
+                            })
                             recentQuestions.forEach { appendLine("- $it") }
                             appendLine()
                         }
@@ -1027,11 +1206,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // 英文覆盖窗口只保留最近 4 轮，避免旧章节的问题把模型拉回去；其他模式不变
+                // 覆盖窗口只保留最近 4 轮，避免旧章节的问题把模型拉回去；其他模式不变
                 val maxRounds = if (isVoiceMode) {
                     Constants.CONVERSATION_ROUNDS_VOICE
-                } else if (englishCoverage) {
-                    minOf(ENGLISH_COVERAGE_HISTORY_ROUNDS, Constants.CONVERSATION_ROUNDS_CHAT)
+                } else if (coverageMode) {
+                    minOf(COVERAGE_HISTORY_ROUNDS, Constants.CONVERSATION_ROUNDS_CHAT)
                 } else {
                     Constants.CONVERSATION_ROUNDS_CHAT
                 }
@@ -1082,10 +1261,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 // 调用 LLM（按当前设置动态选择 Provider）
                 val llmProvider = getLlmProvider()
                 val response = llmProvider.chat(request)
-                val assistantMessage = response.choices.firstOrNull()?.message?.content ?: bi(
+                val rawAssistantMessage = response.choices.firstOrNull()?.message?.content ?: bi(
                     "没有收到 AI 回复，请重试。",
                     "No reply received. Please try again."
                 )
+                val assistantMessage = stripPracticeStatus(rawAssistantMessage)
+                val practiceStatus = practiceStatusOf(rawAssistantMessage)
+                    ?: if (hasCorrectionLine(assistantMessage)) "FIX" else null
 
                 // 更新对话历史
                 conversationHistory = conversationHistory + (userInput to assistantMessage)
@@ -1111,48 +1293,72 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 // 刷新会话活跃时间，供"会话历史"按最近使用排序
                 db.conversationDao().updateTimestamp(conversationId, System.currentTimeMillis())
 
-                // 回复成功才提交：英文按实际覆盖推进，其他模式仍按角色轮数推进
-                if (englishCoverage && schedule != null) {
+                // 回复成功才提交：课文对话按实际覆盖推进，其他模式仍按角色轮数推进
+                if (coverageMode && schedule != null) {
                     if (conversationProgress < schedule.total) {
-                        val covered = schedule.lastCoveredIndex(
-                            assistantMessage,
-                            coverageStart,
-                            coverageEnd
-                        )
-                        val next: Int
-                        when {
-                            covered != null -> {
-                                next = (covered + 1).coerceAtMost(schedule.total)
-                                coverageMisses = 0
+                        val hold = practiceStatus == "WAIT" || practiceStatus == "FIX"
+                        if (hold) {
+                            coverageHolds++
+                            coverageMisses = 0
+                            val next = if (coverageHolds >= MAX_COVERAGE_HOLDS) {
+                                coverageHolds = 0
+                                coverageBatchEnd.coerceAtMost(schedule.total)
+                            } else {
+                                conversationProgress
                             }
-                            coverageMisses + 1 >= 2 -> {
-                                // 连续两轮都没匹配到，前进一个点兜底，避免永久卡住
-                                next = (conversationProgress + 1).coerceAtMost(schedule.total)
-                                coverageMisses = 0
-                                LogUtils.w(
-                                    "Coverage",
-                                    "连续两轮未匹配，兜底前进：progress=$conversationProgress->$next"
+                            LogUtils.i(
+                                "Coverage",
+                                "hold=$practiceStatus holds=$coverageHolds " +
+                                    "progress=$conversationProgress->$next"
+                            )
+                            if (next != conversationProgress) {
+                                conversationProgress = next
+                                practiceTurn = 0
+                                db.conversationDao().updateProgress(conversationId, next, 0)
+                                refreshProgressLabel()
+                            }
+                        } else {
+                            coverageHolds = 0
+                            coverageMisses = 0
+                            val next: Int
+                            if (practiceStatus == "GO") {
+                                // 用户已回答当前批：整批推进一次，下一轮练下一批
+                                next = coverageBatchEnd.coerceAtMost(schedule.total)
+                            } else {
+                                val covered = schedule.lastCoveredIndex(
+                                    assistantMessage,
+                                    coverageStart,
+                                    coverageEnd,
+                                    chinese = chineseCoverage
                                 )
+                                next = when {
+                                    covered != null -> (covered + 1).coerceAtMost(coverageEnd)
+                                    coverageMisses + 1 >= 2 -> {
+                                        coverageMisses = 0
+                                        coverageBatchEnd.coerceAtMost(schedule.total)
+                                    }
+                                    else -> {
+                                        coverageMisses++
+                                        conversationProgress
+                                    }
+                                }
                             }
-                            else -> {
-                                next = conversationProgress
-                                coverageMisses++
+                            LogUtils.i(
+                                "Coverage",
+                                "window=$coverageStart-$coverageEnd status=$practiceStatus " +
+                                    "progress=$conversationProgress->$next misses=$coverageMisses " +
+                                    "strictness=$strictnessKey difficulty=${AppSettings.difficulty}"
+                            )
+                            if (next != conversationProgress || practiceTurn != 0) {
+                                conversationProgress = next
+                                practiceTurn = 0
+                                db.conversationDao().updateProgress(conversationId, next, 0)
+                                refreshProgressLabel()
                             }
-                        }
-                        LogUtils.i(
-                            "Coverage",
-                            "window=$coverageStart-$coverageEnd covered=${covered ?: -1} " +
-                                "progress=$conversationProgress->$next misses=$coverageMisses " +
-                                "strictness=$strictnessKey difficulty=${AppSettings.difficulty}"
-                        )
-                        if (next != conversationProgress || practiceTurn != 0) {
-                            conversationProgress = next
-                            practiceTurn = 0
-                            db.conversationDao().updateProgress(conversationId, next, 0)
-                            refreshProgressLabel()
                         }
                     } else {
                         coverageMisses = 0
+                        coverageHolds = 0
                         if (practiceTurn != 0) {
                             practiceTurn = 0
                             db.conversationDao().updateProgress(conversationId, conversationProgress, 0)
@@ -1226,7 +1432,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         AppSettings.cloudAutoSpeakFullReply -> assistantMessage
                         // 覆盖模式每句都带引号关键词，取最长引号会念成关键词碎片；
                         // 改读第一整句：有纠错时是纠错句，没有纠错时是第一个练习句
-                        englishCoverage -> extractFirstSentence(assistantMessage) ?: assistantMessage
+                        coverageMode -> extractFirstSentence(assistantMessage) ?: assistantMessage
                         else -> extractQuotedSpeech(assistantMessage) ?: assistantMessage
                     }
                     speakAndReport(textToSpeak, visualMessage = assistantMessage)
@@ -1990,6 +2196,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         // 各角色轮数和节奏不同，换角色时从本段第一轮重新开始
         practiceTurn = 0
         coverageMisses = 0
+        coverageHolds = 0
         refreshProgressLabel()
         currentConversationId?.let { id ->
             viewModelScope.launch {
@@ -2252,7 +2459,6 @@ data class ChatUiState(
     val practiceLanguage: PracticeLanguage = PracticeLanguage.EN,
     val explanationMode: ExplanationMode = ExplanationMode.TARGET_ONLY,
     val practiceMode: String = "conversation",
-    val recommendedPracticeMode: String? = null,   // 只用于入口提示，不自动切换
     val conversationMode: String = Constants.CONV_MODE_TEACHER,
     val isVoiceMode: Boolean = false,
     // ===== Kokoro 模型下载与提示（批次6） =====

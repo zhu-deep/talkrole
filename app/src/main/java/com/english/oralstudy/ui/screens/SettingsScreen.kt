@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.english.oralstudy.Constants
 import com.english.oralstudy.data.settings.AppSettings
+import com.english.oralstudy.data.settings.PracticeLanguage
 import com.english.oralstudy.data.tts.TtsManager
 import com.english.oralstudy.data.update.UpdateInfo
 import com.english.oralstudy.data.update.UpdateManager
@@ -95,6 +96,7 @@ fun SettingsScreen(
     var allowMobileData by remember { mutableStateOf(AppSettings.allowMobileDataDownload) }
     var strictness by remember { mutableStateOf(AppSettings.correctionStrictness) }
     var difficulty by remember { mutableStateOf(AppSettings.difficulty) }
+    var chinesePinyin by remember { mutableStateOf(AppSettings.chinesePinyin) }
     var sectionInfo by remember { mutableStateOf<SettingsInfo?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var dataCleared by remember { mutableStateOf(false) }
@@ -759,6 +761,35 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.outline
             )
 
+            if (uiState.practiceLanguage == PracticeLanguage.ZH) {
+                SettingsDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(bi("中文拼音标注", "Pinyin annotations"), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = bi(
+                                "开启后老师、同学、朋友都会在中文示范句后附拼音；关闭后只显示汉字。朗读时不会拼读拼音。",
+                                "When on, all three roles add pinyin after Chinese sample sentences; when off, only characters are shown. Pinyin is never spelled out in speech."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                    Switch(
+                        checked = chinesePinyin,
+                        onCheckedChange = {
+                            chinesePinyin = it
+                            AppSettings.chinesePinyin = it
+                        }
+                    )
+                }
+            }
+
             SettingsDivider()
 
             // ========== API Key 与今日用量（不常用，放底部避免误触） ==========
@@ -1195,10 +1226,11 @@ private fun difficultyInfo(): SettingsInfo {
         return SettingsInfo(
             bi("难度选择", "Difficulty"),
             listOf(
-                bi("入门 ≈ HSK1：每句最多 8 字，简单句。", "Beginner ≈ HSK1: up to 8 characters, simple sentences."),
-                bi("初级 ≈ HSK2：每句最多 12 字，常用日常表达。", "Elementary ≈ HSK2: up to 12 characters, common daily expressions."),
-                bi("中级 ≈ HSK3–4：每句约 20 字，用补语、把字句等。", "Intermediate ≈ HSK3–4: about 20 characters, complements and 把-sentences."),
-                bi("高级 ≈ HSK5–6：用成语和复杂句，保持口语自然。", "Advanced ≈ HSK5–6: idioms and complex sentences, still conversational.")
+                bi("入门 ≈ HSK1：每轮最多 4 句，每句最多 8 字，简单句。", "Beginner ≈ HSK1: up to 4 sentences per reply, up to 8 characters per sentence, simple sentences."),
+                bi("初级 ≈ HSK2：每轮 4–5 句，每句最多 12 字，常用日常表达。", "Elementary ≈ HSK2: 4–5 sentences per reply, up to 12 characters per sentence, common daily expressions."),
+                bi("中级 ≈ HSK3–4：每轮 4–6 句，每句约 20 字，用补语、把字句等。", "Intermediate ≈ HSK3–4: 4–6 sentences per reply, about 20 characters per sentence, complements and 把-sentences."),
+                bi("高级 ≈ HSK5–6：每轮 4–7 句，用成语和复杂句，保持口语自然。", "Advanced ≈ HSK5–6: 4–7 sentences per reply, idioms and complex sentences, still conversational."),
+                bi("每轮长度按句数控制，角色只决定语气；引用课文原句和短语不受单句字数限制。", "Reply length is controlled by sentence count; the role only sets the tone. Quoted passage sentences and phrases are exempt from the per-sentence character limit.")
             )
         )
     }

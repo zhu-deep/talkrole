@@ -31,6 +31,7 @@ object AppSettings {
     private const val KEY_TTS_ENGINE = "tts_engine"
     private const val KEY_LANGUAGE_MIXED = "language_mixed"
     private const val KEY_PRACTICE_LANGUAGE = "practice_language"
+    private const val KEY_CHINESE_PINYIN = "chinese_pinyin"
     private const val KEY_USAGE_DATE = "cloud_usage_date"
     private const val KEY_USAGE_COSYVOICE = "cloud_usage_cosyvoice"
     private const val KEY_USAGE_MINIMAX = "cloud_usage_minimax"
@@ -227,6 +228,11 @@ object AppSettings {
     var practiceLanguage: PracticeLanguage
         get() = PracticeLanguage.of(prefs.getString(KEY_PRACTICE_LANGUAGE, null))
         set(value) = prefs.edit().putString(KEY_PRACTICE_LANGUAGE, value.id).apply()
+
+    /** 中文回复是否附拼音；与陪练角色无关，默认开启以保留老师模式的阅读辅助 */
+    var chinesePinyin: Boolean
+        get() = prefs.getBoolean(KEY_CHINESE_PINYIN, true)
+        set(value) = prefs.edit().putBoolean(KEY_CHINESE_PINYIN, value).apply()
 
     /** 音色、languageHints、系统 Locale 都按这个开关选中文那一套，避免每处重复写比较 */
     val chinesePractice: Boolean get() = practiceLanguage == PracticeLanguage.ZH
