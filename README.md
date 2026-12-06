@@ -3,7 +3,7 @@
 TalkRole 是一个本地优先的英语 / 中文口语陪练 Android 应用：导入自己的课文，按句练习，由 AI 扮演角色和你对话，并在回合中纠错、推进课文进度。
 
 - 应用包名：`com.english.oralstudy`
-- 当前版本：`1.5-2026-12-06`
+- 当前版本：`1.6-2026-12-06`
 - 最低系统：Android 8.1（API 27）
 - 最新 APK（固定链接）：<https://github.com/zhu-deep/talkapk/releases/latest/download/TalkRole.apk>
 - 所有版本：[GitHub Releases](https://github.com/zhu-deep/talkapk/releases)
@@ -17,6 +17,7 @@ TalkRole 是一个本地优先的英语 / 中文口语陪练 Android 应用：�
 - **朗读**：离线 Kokoro（免费、无需网络），或云端 CosyVoice / MiniMax（音色更好，按字符计费）；支持逐句播放、暂停和继续。
 - **练习统计**：我的累计单词量 / 句子量、最近 7 天柱状图（点柱子看当天），以及云端朗读和 Token 花费、DeepSeek 余额。
 - **原文导出**：文档库中可把导入的原文导出到手机任意目录；缓存丢失时会用已解析的课文拼回。
+- **悬浮文档窗**：聊天右上角可打开当前课文的悬浮浏览/编辑窗，拖动、展开、保存后重新解析并尽量保留当前位置。
 - **应用内更新**：从 GitHub Releases 检查、下载并安装新版本。
 
 ## 技术栈

@@ -56,6 +56,14 @@ interface ConversationDao {
         updatedAt: Long
     )
 
+    /** 当前文档被编辑重解析后，其他会话的旧书签/旧课 ID 全部作废，范围退回全篇 */
+    @Query(
+        "UPDATE conversations SET progressIndex = 0, practiceTurn = 0, " +
+                "selectedLessonIds = '', lessonId = NULL " +
+                "WHERE documentId = :documentId AND id != :exceptId"
+    )
+    suspend fun resetOtherConversationsForDocument(documentId: Long, exceptId: Long)
+
     /** 用户改了练习范围：顺序覆盖进度从这一段的开头重新算 */
     @Query("UPDATE conversations SET progressIndex = 0, practiceTurn = 0 WHERE id = :id")
     suspend fun resetProgress(id: Long)

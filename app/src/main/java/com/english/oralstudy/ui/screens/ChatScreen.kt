@@ -132,6 +132,7 @@ import com.english.oralstudy.ui.PracticeRole
 import com.english.oralstudy.ui.components.ChatBubble
 import com.english.oralstudy.ui.components.ConversationHistorySheet
 import com.english.oralstudy.ui.components.DocumentLibrarySheet
+import com.english.oralstudy.ui.components.FloatingDocumentPanel
 import com.english.oralstudy.ui.components.PasteTextScreen
 import com.english.oralstudy.ui.components.AppendTextScreen
 import com.english.oralstudy.data.local.entity.Document
@@ -168,6 +169,8 @@ fun ChatScreen(
     var showPasteDialog by remember { mutableStateOf(false) }
     // 追加编辑的目标文档；非 null 时全屏打开追加页
     var appendTarget by remember { mutableStateOf<Document?>(null) }
+    // 当前课文悬浮浏览/编辑窗
+    var showDocumentPanel by remember { mutableStateOf(false) }
     // 等待系统保存框返回的导出内容（文件名 to 正文）
     var pendingExport by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -793,6 +796,14 @@ fun ChatScreen(
                         }
                     },
                     actions = {
+                        if (uiState.uploadedFileName != null) {
+                            IconButton(onClick = { showDocumentPanel = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LibraryBooks,
+                                    contentDescription = bi("浏览当前课文", "Browse current text")
+                                )
+                            }
+                        }
                         // 语言切换胶囊：地球线性图标 + 当前语言 + 下拉箭头，两选项
                         Box(modifier = Modifier.padding(end = 8.dp)) {
                             Row(
@@ -1162,6 +1173,14 @@ fun ChatScreen(
         }
     }
 
+    if (showDocumentPanel && uiState.uploadedFileName != null) {
+        FloatingDocumentPanel(
+            documentName = uiState.uploadedFileName.orEmpty(),
+            loadText = { viewModel.loadActiveDocumentText() },
+            onSave = { viewModel.saveActiveDocumentText(it) },
+            onDismiss = { showDocumentPanel = false }
+        )
+    }
 
     // 云端朗读失败弹窗（批3-B）：重试 / 改用离线朗读 / 知道了
     // 重试与切离线都会先清掉 ttsError，弹窗随之关闭；点外部关闭等同"知道了"

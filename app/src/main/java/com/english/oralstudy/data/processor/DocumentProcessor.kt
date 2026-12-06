@@ -360,6 +360,70 @@ class DocumentProcessor(
         return newLessonCount
     }
 
+    /**
+     * 整篇替换文档正文：写缓存原文后重新解析。失败时尽量恢复旧原文和旧解析结果。
+     * 返回更新后的 Document（filePath/fileSize 可能变化）。
+     */
+    suspend fun replaceText(documentId: Long, newText: String): Document =
+        processMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val document = documentDao.getById(documentId)
+                    ?: throw Exception(bi("文档不存在", "Document not found"))
+                val trimmed = newText.trim()
+                if (trimmed.isEmpty()) {
+                    throw Exception(bi("内容不能为空", "Content cannot be empty"))
+                }
+                val structures = DocumentStructureRecognizer.recognize(trimmed, document.fileName)
+                if (structures.isEmpty()) {
+                    throw Exception(bi("无法识别课文内容", "Could not recognize any lesson content"))
+                }
+
+                val oldText = originalText(document)
+                val uploads = File(context.cacheDir, UPLOADS_DIR).apply { mkdirs() }
+                val target = File(document.filePath).takeIf { it.parentFile?.name == UPLOADS_DIR }
+                    ?: File(uploads, "${document.id}.txt")
+                val temp = File(target.parentFile, "${target.name}.tmp")
+                temp.writeText(trimmed, StandardCharsets.UTF_8)
+                if (target.exists() && !target.delete()) {
+                    temp.delete()
+                    throw Exception(bi("无法写入原文缓存", "Cannot write source cache"))
+                }
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
+
+                val updated = document.copy(
+                    filePath = target.absolutePath,
+                    fileSize = target.length()
+                )
+                val ok = try {
+                    reparseDocument(updated)
+                } catch (e: Exception) {
+                    restoreSource(target, oldText)
+                    runCatching { reparseDocument(updated) }
+                    runCatching { documentDao.update(updated) }
+                    throw e
+                }
+                if (!ok) {
+                    restoreSource(target, oldText)
+                    runCatching { reparseDocument(updated) }
+                    runCatching { documentDao.update(updated) }
+                    throw Exception(bi("重新解析失败，已恢复原内容", "Reparse failed; original content restored"))
+                }
+                documentDao.update(updated)
+                updated
+            }
+        }
+
+    private fun restoreSource(target: File, oldText: String?) {
+        if (oldText == null) return
+        runCatching {
+            target.parentFile?.mkdirs()
+            target.writeText(oldText, StandardCharsets.UTF_8)
+        }
+    }
+
     /** 把一段无标题文本并进文档最后一课，并重建该课句块 */
     private suspend fun appendToLastLesson(
         existing: List<com.english.oralstudy.data.local.entity.Lesson>,

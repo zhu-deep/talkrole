@@ -351,6 +351,91 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 悬浮文档窗读取当前课文全文；缓存丢失时由文档处理器拼回 */
+    suspend fun loadActiveDocumentText(): String? {
+        val documentId = currentDocumentId ?: return null
+        val document = db.documentDao().getById(documentId) ?: return null
+        return withContext(Dispatchers.IO) { documentProcessor.originalText(document) }
+    }
+
+    /**
+     * 悬浮文档窗保存整篇正文：重新解析后按原句锚点恢复当前位置。
+     * 返回 null 表示成功，否则返回给界面显示的错误。
+     */
+    suspend fun saveActiveDocumentText(newText: String): String? {
+        val documentId = currentDocumentId ?: return bi("没有正在练习的文档", "No active document")
+        val oldSchedule = currentSchedule()
+        val oldProgress = conversationProgress.coerceIn(
+            0,
+            (oldSchedule?.total ?: 1).coerceAtLeast(1) - 1
+        )
+        val oldSentence = oldSchedule?.sentences?.getOrNull(oldProgress)
+        val oldAnchorText = oldSentence?.text
+        val oldLessonOrdinal = oldSentence?.lessonOrdinal
+        val oldSelectedTitles = allLessons
+            .filter { it.id in selectedLessonIds }
+            .map { it.title }
+            .toSet()
+        val oldConversationId = currentConversationId
+
+        return try {
+            withContext(Dispatchers.IO) {
+                documentProcessor.replaceText(documentId, newText)
+            }
+            allLessons = db.lessonDao().getByDocumentIdSync(documentId)
+            allChunks = db.chunkDao().getByLessonIds(allLessons.map { it.id })
+            selectedLessonIds = if (oldSelectedTitles.isEmpty()) {
+                emptySet()
+            } else {
+                allLessons.filter { it.title in oldSelectedTitles }.map { it.id }.toSet()
+            }
+            practiceSchedule = null
+            scheduleKey = null
+            currentPracticeSentence = null
+            val rebuilt = currentSchedule()
+            val anchorNorm = oldAnchorText?.lowercase()?.filter { it.isLetterOrDigit() }
+            val exact = if (anchorNorm.isNullOrEmpty()) {
+                null
+            } else {
+                rebuilt?.sentences?.indexOfFirst {
+                    it.text.lowercase().filter { c -> c.isLetterOrDigit() } == anchorNorm
+                }?.takeIf { it >= 0 }
+            }
+            val sameLessonStart = oldLessonOrdinal?.let { ordinal ->
+                rebuilt?.sentences?.indexOfFirst { it.lessonOrdinal == ordinal }?.takeIf { it >= 0 }
+            }
+            val nextProgress = exact ?: sameLessonStart ?: 0
+            conversationProgress = nextProgress.coerceIn(
+                0,
+                (rebuilt?.total ?: 1).coerceAtLeast(1) - 1
+            )
+            practiceTurn = 0
+            coverageMisses = 0
+            coverageHolds = 0
+            _uiState.value = _uiState.value.copy(
+                lessons = allLessons,
+                selectedLessonIds = selectedLessonIds,
+                currentPracticeSentence = null
+            )
+            refreshProgressLabel()
+            if (oldConversationId != null) {
+                db.conversationDao().updateProgress(oldConversationId, conversationProgress, 0)
+                persistBinding(oldConversationId)
+                askedQuestionsConversationId = oldConversationId
+                askedQuestions = emptyList()
+            }
+            db.conversationDao().resetOtherConversationsForDocument(
+                documentId,
+                oldConversationId ?: -1L
+            )
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.toUserFriendlyMessage()
+        }
+    }
+
     /**
      * 往指定文档末尾追加文本（增量解析：新课往后接、无标题的续写并进最后一课，
      * 已有课的 ID 不变，练习进度与对话记录不受影响）
