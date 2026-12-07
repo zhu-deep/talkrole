@@ -133,6 +133,7 @@ import com.english.oralstudy.ui.components.ChatBubble
 import com.english.oralstudy.ui.components.ConversationHistorySheet
 import com.english.oralstudy.ui.components.DocumentLibrarySheet
 import com.english.oralstudy.ui.components.FloatingDocumentPanel
+import com.english.oralstudy.ui.components.WordLookupDialog
 import com.english.oralstudy.ui.components.PasteTextScreen
 import com.english.oralstudy.ui.components.AppendTextScreen
 import com.english.oralstudy.data.local.entity.Document
@@ -1036,6 +1037,7 @@ fun ChatScreen(
                                 isPaused = isPaused,
                                 sourceLabel = if (isPlaying) uiState.speakingSource else null,
                                 avatarRes = if (isAssistant) PracticeRole.of(uiState.conversationMode).avatar else null,
+                                onLookupWord = { viewModel.lookupWord(it) },
                                 onSpeakClick = {
                                     when {
                                         isPaused -> viewModel.resumeSpeaking()
@@ -1179,6 +1181,14 @@ fun ChatScreen(
             loadText = { viewModel.loadActiveDocumentText() },
             onSave = { viewModel.saveActiveDocumentText(it) },
             onDismiss = { showDocumentPanel = false }
+        )
+    }
+
+    uiState.wordLookup?.let { state ->
+        WordLookupDialog(
+            state = state,
+            onDismiss = { viewModel.dismissWordLookup() },
+            onSpeak = { viewModel.speakLookupText(it) }
         )
     }
 

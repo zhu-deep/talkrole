@@ -15,6 +15,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.english.oralstudy.Constants
 import com.english.oralstudy.data.audio.AudioRecorder
+import com.english.oralstudy.data.dictionary.WordEntry
+import com.english.oralstudy.data.dictionary.WordLookupCache
+import com.english.oralstudy.data.dictionary.WordLookupState
 import com.english.oralstudy.data.llm.DeepSeekBalance
 import com.english.oralstudy.data.llm.DeepSeekProvider
 import com.english.oralstudy.data.llm.LlmMessage
@@ -44,6 +47,7 @@ import com.english.oralstudy.util.LogUtils
 import com.english.oralstudy.util.TextSearcher
 import com.english.oralstudy.util.bi
 import com.english.oralstudy.util.toUserFriendlyMessage
+import com.google.gson.Gson
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +82,13 @@ private fun practiceStatusOf(text: String): String? =
 
 private fun stripPracticeStatus(text: String): String =
     PRACTICE_STATUS_REGEX.replace(text, "").trimStart()
+
+private fun extractJsonObject(text: String): String? {
+    val start = text.indexOf('{')
+    val end = text.lastIndexOf('}')
+    if (start < 0 || end <= start) return null
+    return text.substring(start, end + 1)
+}
 
 /** 太短或明确的“不会/不知道”不算接上当前批，避免把下一批材料交给模型 */
 private fun looksLikeNonAnswer(text: String, chinese: Boolean): Boolean {
@@ -1537,6 +1548,108 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * 长按单词查词：本地缓存优先，未命中才请求 DeepSeek。
+     * 只接受单个英文词，避免把整句发给词典提示词。
+     */
+    fun lookupWord(raw: String) {
+        val word = raw.trim().trim { !it.isLetter() && it != '\'' && it != '-' }
+        if (word.length < 2 || word.length > 40 ||
+            !Regex("[A-Za-z][A-Za-z'’-]*").matches(word)
+        ) {
+            _uiState.value = _uiState.value.copy(
+                wordLookup = WordLookupState.Error(
+                    word.ifBlank { raw.trim() },
+                    bi("请选择一个英文单词", "Select a single English word")
+                )
+            )
+            return
+        }
+        val cacheKey = word.lowercase()
+        val cached = WordLookupCache.get(getApplication(), cacheKey)
+        if (cached != null) {
+            _uiState.value = _uiState.value.copy(wordLookup = WordLookupState.Success(cached))
+            return
+        }
+        _uiState.value = _uiState.value.copy(wordLookup = WordLookupState.Loading(word))
+        viewModelScope.launch {
+            try {
+                val request = LlmRequest(
+                    messages = listOf(
+                        LlmMessage(
+                            role = "system",
+                            content = "You are an English-Chinese learner dictionary. Return only JSON, no markdown: " +
+                                "{\"word\":\"...\",\"phonetic\":\"/.../\",\"meaning\":\"...\",\"examples\":[{\"en\":\"...\",\"zh\":\"...\"},{\"en\":\"...\",\"zh\":\"...\"}]}. " +
+                                "Use American IPA. Give a concise Chinese meaning and exactly two short example sentences with Chinese translations."
+                        ),
+                        LlmMessage(role = "user", content = word)
+                    ),
+                    model = Constants.DEEPSEEK_CHAT_MODEL
+                )
+                val provider = getLlmProvider()
+                val response = provider.chat(request)
+                val content = response.choices.firstOrNull()?.message?.content
+                    ?: throw IOException(bi("没有收到解释", "No definition received"))
+                val json = extractJsonObject(content)
+                    ?: throw IOException(bi("解释格式不正确", "Invalid definition format"))
+                val parsed = Gson().fromJson(json, WordEntry::class.java)
+                    ?: throw IOException(bi("解释格式不正确", "Invalid definition format"))
+                val entry = parsed.copy(
+                    word = parsed.word.ifBlank { word },
+                    examples = parsed.examples.orEmpty().take(2)
+                )
+                if (entry.meaning.isBlank()) {
+                    throw IOException(bi("没有收到词义", "No meaning received"))
+                }
+                WordLookupCache.put(getApplication(), cacheKey, entry)
+                _uiState.value = _uiState.value.copy(wordLookup = WordLookupState.Success(entry))
+                response.usage?.let { usage ->
+                    db.usageRecordDao().insert(
+                        UsageRecord(
+                            type = "llm",
+                            provider = provider.getProviderName(),
+                            model = response.model,
+                            inputTokens = usage.promptTokens,
+                            outputTokens = usage.completionTokens,
+                            success = true
+                        )
+                    )
+                    AppSettings.addLlmUsage(
+                        promptTokens = usage.promptTokens,
+                        cacheHitTokens = usage.promptCacheHitTokens,
+                        cacheMissTokens = usage.promptCacheMissTokens,
+                        outputTokens = usage.completionTokens
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    wordLookup = WordLookupState.Error(word, e.toUserFriendlyMessage())
+                )
+            }
+        }
+    }
+
+    fun dismissWordLookup() {
+        _uiState.value = _uiState.value.copy(wordLookup = null)
+    }
+
+    /** 查词卡片的单词/例句点读：强制英文，沿用当前离线/云端引擎 */
+    fun speakLookupText(text: String) {
+        if (text.isBlank()) return
+        ttsProvider.stop()
+        viewModelScope.launch {
+            try {
+                ttsProvider.speak(text, language = "en-US")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(getApplication(), e.toUserFriendlyMessage(), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    /**
      * 手动朗读指定文本
      * speakingMessage 仅用于气泡播放态视觉（喇叭→暂停+光晕），不影响朗读业务逻辑
      */
@@ -2508,6 +2621,7 @@ data class ChatUiState(
     val isLoading: Boolean = false,
     val uploadedFileName: String? = null,
     val messages: List<Message> = emptyList(),
+    val wordLookup: WordLookupState? = null,
     val speakingMessage: String? = null,
     val speakingIsUser: Boolean = false,
     val speakingSource: String? = null,

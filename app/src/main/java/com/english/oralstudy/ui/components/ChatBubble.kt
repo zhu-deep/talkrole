@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -74,6 +76,7 @@ fun ChatBubble(
     isPaused: Boolean = false,
     sourceLabel: String? = null,
     @DrawableRes avatarRes: Int? = null,
+    onLookupWord: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     // 按设计稿：用户气泡淡青底深字，AI 气泡白卡片 + 细描边（暗色为深卡片）
@@ -127,6 +130,7 @@ fun ChatBubble(
         val displayText = remember(message, isUser) {
             if (isUser) AnnotatedString(message) else markCorrectionLines(message)
         }
+        val lookupToolbar = remember { LookupTextToolbarState() }
         Box(
             modifier = Modifier.widthIn(max = if (!isUser && avatarRes != null) 292.dp else 320.dp)
         ) {
@@ -156,14 +160,17 @@ fun ChatBubble(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Column {
-                    // 长按选词、拖动扩选，系统菜单提供复制/全选（AI 与用户气泡都支持）
-                    SelectionContainer {
-                        Text(
-                            text = displayText,
-                            color = textColor,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
+                    // 长按选词：系统菜单替换为“全选/复制/查词”
+                    CompositionLocalProvider(LocalTextToolbar provides lookupToolbar) {
+                        SelectionContainer {
+                            Text(
+                                text = displayText,
+                                color = textColor,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
                     }
+                    LookupSelectionMenu(lookupToolbar, onLookupWord)
 
                     // 喇叭内嵌气泡左下角，播放时切暂停图标并显示朗读来源
                     if (onSpeakClick != null) {
