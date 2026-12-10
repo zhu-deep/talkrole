@@ -32,7 +32,7 @@ object Constants {
     const val CONVERSATION_ROUNDS_VOICE = 6
 
     /** 聊天模式对话轮次 */
-    const val CONVERSATION_ROUNDS_CHAT = 10
+    const val CONVERSATION_ROUNDS_CHAT = 3
 
     // ============================================
     // ASR (语音识别) 配置

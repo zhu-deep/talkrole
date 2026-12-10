@@ -33,7 +33,6 @@ import com.english.oralstudy.data.local.entity.Document
 import com.english.oralstudy.data.local.entity.Lesson
 import com.english.oralstudy.data.local.entity.Message
 import com.english.oralstudy.data.local.entity.UsageRecord
-import com.english.oralstudy.data.memory.UserMemoryStore
 import com.english.oralstudy.data.processor.DocumentProcessor
 import com.english.oralstudy.data.processor.PracticeSchedule
 import com.english.oralstudy.data.processor.PracticeScheduleBuilder
@@ -64,7 +63,7 @@ import retrofit2.HttpException
 private val NUMBERED_HEADING =
     Regex("""^\s*(第\s*\d+\s*[章节课]|Lesson\s+\d+|Unit\s+\d+)""", RegexOption.IGNORE_CASE)
 
-private const val COVERAGE_HISTORY_ROUNDS = 4
+private const val COVERAGE_HISTORY_ROUNDS = 3
 private const val MAX_COVERAGE_HOLDS = 3
 private const val COVERAGE_BATCH_SIZE = 3
 
@@ -77,8 +76,6 @@ private data class BatchWindow(
 
 private val PRACTICE_STATUS_REGEX =
     Regex("\\[\\[(GO|WAIT|FIX|TANGENT)]]", RegexOption.IGNORE_CASE)
-private val MEMORY_MARKER_REGEX =
-    Regex("\\[\\[MEMORY:([^\\]\\r\\n]{1,80})]]", RegexOption.IGNORE_CASE)
 
 private fun practiceStatusOf(text: String): String? =
     PRACTICE_STATUS_REGEX.find(text)?.groupValues?.get(1)?.uppercase()
@@ -86,8 +83,48 @@ private fun practiceStatusOf(text: String): String? =
 private fun stripPracticeStatus(text: String): String =
     PRACTICE_STATUS_REGEX.replace(text, "").trimStart()
 
-private fun stripMemoryMarkers(text: String): String =
-    MEMORY_MARKER_REGEX.replace(text, "").trimEnd()
+/** 无效回复的本地兜底：复用上一轮问题/示范句，不调用 DeepSeek */
+private fun localReengageReply(chinese: Boolean, lastAssistant: String?): String {
+    val lines = lastAssistant?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+    val question = lines.lastOrNull { '?' in it || '？' in it }
+    val model = lines.lastOrNull { line ->
+        (line.startsWith("（") && line.endsWith("）")) ||
+            (line.startsWith("(") && line.endsWith(")"))
+    }
+    return if (chinese) {
+        buildString {
+            append("我们先停在刚才的问题上。")
+            if (question != null) append("\n刚才的问题是：$question")
+            if (model != null) append("\n可以照着说：$model")
+            append("\n再用自己的话说一次；如果不会，就说“不会”，我会示范。")
+        }
+    } else {
+        buildString {
+            append("Let's stay on the last question.")
+            if (question != null) append("\nThe question was: $question")
+            if (model != null) append("\nYou can say: $model")
+            append("\nTry it once in your own words; if you're stuck, say \"I don't know\" and I'll model it.")
+        }
+    }
+}
+
+private fun summarizeOlderHistory(
+    history: List<Pair<String, String>>,
+    chinese: Boolean,
+    keepRaw: Int = 3
+): String {
+    if (history.size <= keepRaw) return ""
+    val older = history.dropLast(keepRaw).takeLast(6)
+        .map { it.first.trim().take(80) }
+        .filter { it.isNotBlank() }
+    if (older.isEmpty()) return ""
+    return if (chinese) {
+        "更早对话摘要（只用于衔接，不要复述）：\n" + older.joinToString("\n") { "- $it" }
+    } else {
+        "Earlier conversation summary (for continuity only; do not recite):\n" +
+            older.joinToString("\n") { "- $it" }
+    }
+}
 
 private fun extractJsonObject(text: String): String? {
     val start = text.indexOf('{')
@@ -951,6 +988,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 // 有课文时所有模式都按选中范围排练习清单；没有课文才是纯自由聊天
                 val hasDocument = currentDocumentId != null
                 val schedule = if (!hasDocument) null else currentSchedule()
+                val coverageMode = isCoverageMode()
+
+                // 无效/敷衍回复不调用 DeepSeek：复用上一轮问题和示范句，本地再引导一次
+                if (coverageMode && schedule != null && looksLikeNonAnswer(
+                        userInput,
+                        _uiState.value.practiceLanguage == PracticeLanguage.ZH
+                    )
+                ) {
+                    val chinese = _uiState.value.practiceLanguage == PracticeLanguage.ZH
+                    val reply = localReengageReply(
+                        chinese,
+                        conversationHistory.lastOrNull()?.second
+                    )
+                    db.messageDao().insert(
+                        Message(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            content = reply
+                        )
+                    )
+                    conversationHistory = conversationHistory + (userInput to reply)
+                    db.conversationDao().updateTimestamp(conversationId, System.currentTimeMillis())
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        messages = db.messageDao().getByConversationIdSync(conversationId),
+                        error = null,
+                        errorKind = ErrorKind.TRANSIENT
+                    )
+                    if (AppSettings.autoSpeak) {
+                        ttsProvider.stop()
+                        speakAndReport(reply, visualMessage = reply)
+                    }
+                    return@launch
+                }
 
                 val rangeText = when {
                     !hasDocument -> ""
@@ -973,7 +1044,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 var coverageNext: Int? = null
                 var unitRule: String? = null
                 var unitTurnRule: String? = null
-                val coverageMode = isCoverageMode()
                 var englishCoverage = false
                 var chineseCoverage = false
                 var coverageStart = 0
@@ -1130,18 +1200,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val languageRule = prompts.languageRule(_uiState.value.explanationMode)
                 val currentDate = java.time.LocalDate.now()
                     .format(java.time.format.DateTimeFormatter.ofPattern("MMMM d, yyyy, EEEE", java.util.Locale.ENGLISH))
-                val memoryFacts = UserMemoryStore.facts(getApplication())
                 val systemPrompt = buildString {
                     appendLine(prompts.base)
                     appendLine()
                     // 模型自身不知道"今天"，不注入日期就无法回答日期/年份类问题
                     appendLine("Current date (for any date/year question): $currentDate.")
-                    appendLine()
-                    if (memoryFacts.isNotEmpty()) {
-                        appendLine(prompts.memoryContext(memoryFacts))
-                        appendLine()
-                    }
-                    appendLine(prompts.memoryCaptureRule())
                     appendLine()
                     // 切人设/模式后仍保留历史：显式让模型忽略历史里的旧角色/旧场景，只按当前设定回复
                     appendLine("Priority note: Always follow the current persona and practice-mode settings given in this prompt. Treat the persona, tone, scene and topic-steering in earlier conversation turns as outdated — do not continue or mimic them. If the history conflicts with the current settings, the current settings always win.")
@@ -1168,7 +1231,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     appendLine()
                     appendLine()
                     append(prompts.correctionFormatRule())
-                    if (prompts.replyOrder.isNotEmpty()) {
+                    if (coverageMode) {
+                        appendLine()
+                        appendLine()
+                        append(prompts.coverageReplyOrderRule())
+                    } else if (prompts.replyOrder.isNotEmpty()) {
                         appendLine()
                         appendLine()
                         append(prompts.replyOrder)
@@ -1212,6 +1279,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 变化内容放在最后一轮用户消息里，历史前缀保持不变，缓存仍然命中
                 val dynamicPrefix = buildString {
+                    val historySummary = summarizeOlderHistory(
+                        conversationHistory,
+                        _uiState.value.practiceLanguage == PracticeLanguage.ZH
+                    )
+                    if (historySummary.isNotEmpty()) {
+                        appendLine(historySummary)
+                        appendLine()
+                    }
                     if (coverageMode) {
                         appendLine(if (_uiState.value.practiceLanguage == PracticeLanguage.ZH) {
                             "本轮回复第一行只写 [[GO]]、[[WAIT]] 或 [[FIX]] 之一，程序会删除，不要解释。"
@@ -1385,12 +1460,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     "没有收到 AI 回复，请重试。",
                     "No reply received. Please try again."
                 )
-                MEMORY_MARKER_REGEX.findAll(rawAssistantMessage).forEach { match ->
-                    UserMemoryStore.add(getApplication(), match.groupValues[1])
-                }
-                val assistantMessage = stripMemoryMarkers(
-                    stripPracticeStatus(rawAssistantMessage)
-                )
+                val assistantMessage = stripPracticeStatus(rawAssistantMessage)
                 val practiceStatus = practiceStatusOf(rawAssistantMessage)
                     ?: if (hasCorrectionLine(assistantMessage)) "FIX" else null
 

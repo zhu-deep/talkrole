@@ -293,30 +293,11 @@ class PromptSet(private val language: PracticeLanguage) {
         """.trimIndent()
     }
 
-    /** 轻量用户记忆：模型只把稳定兴趣/习惯放进隐藏标记，程序本地保存 */
-    fun memoryCaptureRule(): String = if (isChinese) {
-        """
-            用户记忆（本地保存，用户看不到标记）：
-            当我主动说出稳定的兴趣、习惯、日常安排或长期偏好时，你可以在回复最后追加一个隐藏标记 [[MEMORY:简短事实]]，最多一个，例如 [[MEMORY:平时坐地铁上班]]。
-            只记稳定信息，不记一次性的情绪、临时状态、健康、宗教、政治、住址、证件、电话、财务等敏感信息；不要为了记忆而追问隐私。程序会删除标记，并把记忆用于以后更自然的提问。
-        """.trimIndent()
+    /** 覆盖模式专用短回复顺序，替代完整的讨论/自由聊天回复顺序块 */
+    fun coverageReplyOrderRule(): String = if (isChinese) {
+        "覆盖模式回复顺序：有错先按纠错格式纠正；再按当前批顺序带点；最后最多问一个问题就停。不要单独写问候、夸奖或总结。"
     } else {
-        """
-            Learner memory (stored locally; the learner never sees the marker):
-            When the learner voluntarily states a stable interest, habit, routine or long-term preference, append one hidden marker at the very end: [[MEMORY:short fact]], at most one per reply, e.g. [[MEMORY:usually commutes by subway]].
-            Store only stable facts, never one-off emotions, temporary states, health, religion, politics, home address, IDs, phone numbers or financial details. Never ask for private data just to fill memory. The app removes the marker and uses the fact for more natural questions later.
-        """.trimIndent()
-    }
-
-    fun memoryContext(facts: List<String>): String {
-        if (facts.isEmpty()) return ""
-        return if (isChinese) {
-            "已知的长期信息（只在自然相关时轻描淡写地使用，不要逐条复述，不要每轮都提）：\n" +
-                facts.joinToString("\n") { "- $it" }
-        } else {
-            "Known long-term facts about the learner (use lightly only when naturally relevant; do not list or repeat them every turn):\n" +
-                facts.joinToString("\n") { "- $it" }
-        }
+        "Coverage reply order: correct first using the correction format, then cover the active batch in order, and end with at most one question. No separate greeting, praise or summary sentence."
     }
 
     /**

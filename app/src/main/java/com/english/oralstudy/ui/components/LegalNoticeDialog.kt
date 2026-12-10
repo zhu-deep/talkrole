@@ -103,8 +103,8 @@ fun LegalNoticeDialog(
                 Text(text = "", style = MaterialTheme.typography.bodySmall)
                 Text(
                     text = bi(
-                        "课文、对话和轻量陪练记忆默认保存在本机；只有你主动使用 AI 对话或云端朗读时，相关文本才会直接发送给你配置的第三方服务商。",
-                        "Texts, conversations and lightweight practice memory stay on this device by default. Relevant text is sent directly to your configured third-party provider only when you actively use AI chat or cloud speech."
+                        "课文、对话和设置默认保存在本机；只有你主动使用 AI 对话或云端朗读时，相关文本才会直接发送给你配置的第三方服务商。",
+                        "Texts, conversations and settings stay on this device by default. Relevant text is sent directly to your configured third-party provider only when you actively use AI chat or cloud speech."
                     ),
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -146,12 +146,12 @@ private fun legalParagraphs(): List<String> = listOf(
         "Disclaimer: This app is a language-learning aid. AI-generated content may be inaccurate, incomplete or outdated and is not exam, translation, legal, medical, financial or other professional advice. Verify important information yourself and remain responsible for your learning, communication and actions."
     ),
     bi(
-        "隐私说明：课文、对话、设置和轻量陪练记忆默认保存在本机；API Key 使用系统加密存储。只有在你主动使用 AI 对话或云端朗读时，相关文本才会直接发送给你配置的第三方服务商（如 DeepSeek、阿里云百炼），并受其条款和隐私政策约束。本应用不设开发者服务器来收集你的课文和对话。",
-        "Privacy: Texts, conversations, settings and lightweight practice memory are stored on this device by default; API keys are stored with system encryption. Only when you actively use AI chat or cloud speech is relevant text sent directly to the third-party provider you configured (e.g. DeepSeek or Alibaba Cloud Bailian), subject to their terms and privacy policies. The developer does not operate a server that collects your texts or conversations."
+        "隐私说明：课文、对话和设置默认保存在本机；API Key 使用系统加密存储。只有在你主动使用 AI 对话或云端朗读时，相关文本才会直接发送给你配置的第三方服务商（如 DeepSeek、阿里云百炼），并受其条款和隐私政策约束。本应用不设开发者服务器来收集你的课文和对话。",
+        "Privacy: Texts, conversations and settings are stored on this device by default; API keys are stored with system encryption. Only when you actively use AI chat or cloud speech is relevant text sent directly to the third-party provider you configured (e.g. DeepSeek or Alibaba Cloud Bailian), subject to their terms and privacy policies. The developer does not operate a server that collects your texts or conversations."
     ),
     bi(
-        "使用要求：请只上传你拥有合法权利的内容；不要上传违法、侵权、暴力、仇恨或他人隐私内容；不要将本应用用于违法或侵害他人权益的用途。轻量记忆只保存你主动说出的稳定兴趣/习惯，并仅保存在本机。",
-        "Use requirements: Upload only content you have the legal right to use. Do not upload illegal, infringing, violent, hateful or third-party private content, and do not use this app for unlawful or harmful purposes. Lightweight memory stores only stable interests/habits you voluntarily share and remains on this device."
+        "使用要求：请只上传你拥有合法权利的内容；不要上传违法、侵权、暴力、仇恨或他人隐私内容；不要将本应用用于违法或侵害他人权益的用途。",
+        "Use requirements: Upload only content you have the legal right to use. Do not upload illegal, infringing, violent, hateful or third-party private content, and do not use this app for unlawful or harmful purposes."
     ),
     bi(
         "在法律允许的最大范围内，作者不对因使用或无法使用本应用造成的间接、附带或后果性损失承担责任；本应用按现状提供，不承诺无错误或不间断运行。",

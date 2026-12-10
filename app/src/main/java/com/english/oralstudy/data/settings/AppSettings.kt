@@ -70,6 +70,9 @@ object AppSettings {
         // 旧版本把 API Key 明文写在这里，改用 Keystore 后必须清掉这份残留，
         // 否则 /data/data/.../shared_prefs 里仍能读到明文 Key
         prefs.edit().remove("deepseek_api_key").apply()
+        // 记忆注入功能已移除，清掉旧版本留下的本地兴趣/习惯数据
+        context.getSharedPreferences("user_memory", Context.MODE_PRIVATE)
+            .edit().clear().apply()
         // 旧版本只有一个全局文档指针，一次性搬到当前练习语言那一份，否则升级后"上次的课文"丢了
         if (prefs.contains(KEY_LAST_DOCUMENT_ID)) {
             prefs.edit()
