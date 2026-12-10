@@ -33,8 +33,8 @@ android {
         applicationId = "com.english.oralstudy"
         minSdk = 27
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.7-2026-12-07"
+        versionCode = 23
+        versionName = "1.9-2026-12-10"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

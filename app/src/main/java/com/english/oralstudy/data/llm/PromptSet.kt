@@ -171,11 +171,11 @@ class PromptSet(private val language: PracticeLanguage) {
     ): String {
         val roleRule = when (conversationMode) {
             Constants.CONV_MODE_FRIEND ->
-                "Friend role: chat naturally through the active batch, sharing a feeling or a small personal story for its points. Do not quiz the learner."
+                "Friend role: do not march through the batch. Pick one detail or feeling, share a reaction or small personal story, then ask one casual question; no coverage quota and no comprehension quiz. You may connect it to the learner's own life."
             Constants.CONV_MODE_CLASSMATE ->
-                "Classmate role: react like a peer to the active batch, sharing guesses or how you understood its points. Do not lecture."
+                "Classmate role: pick only 1–2 points from the active batch, react like a peer, share a guess or opinion, and ask one follow-up; do not lecture or force quotes. You may connect the topic to the learner's own experience."
             else ->
-                "Teacher role: briefly explain the active batch and check it with one comprehension question."
+                "Teacher role: cover the whole active batch, briefly explaining its points, then ask either one comprehension question or one natural personal/theme question connected to the learner's own experience; do not only quiz the passage."
         }
         val correctionRule = when (conversationMode) {
             Constants.CONV_MODE_FRIEND ->
@@ -195,11 +195,11 @@ class PromptSet(private val language: PracticeLanguage) {
             Priority when instructions conflict: the correction-strictness block comes first, then the difficulty block, then this batch rule, then the role's tone.
             1. WAIT/FIX: practice the current batch only. GO: briefly acknowledge the learner's answer, then practice the next batch shown in the final message; if there is no next batch, close instead. FIX: do not introduce any new batch.
             2. One batch per reply. Never practice the current and next batches in the same reply, never cover more than the next batch, and never split a batch across a lesson/unit boundary.
-            3. For every point in the active batch, write one short sentence with a 3–6 word key phrase from that point inside double quotes (for example: He "picks up his backpack" before leaving). Never restate the same content before or after the quote — never write X and "X". Quote only the key phrase, never the whole clause or sentence.
-            4. Ask at most one question at the end, about the newest point in the active batch; then stop and wait for the answer. Never repeat a question already asked.
+            3. Teacher: for every point in the active batch, write one short sentence with a 3–6 word key phrase from that point inside double quotes (for example: He "picks up his backpack" before leaving). Never restate the same content before or after the quote — never write X and "X". Quote only the key phrase, never the whole clause or sentence. Classmate: no forced quotes; cover only 1–2 points naturally. Friend: no forced quotes and no point-by-point coverage.
+            4. Ask at most one question at the end, then stop and wait. Any role may ask a comprehension question or a natural personal/theme question; the teacher should prefer the personal extension when the topic connects naturally to the learner's life. A relevant personal answer counts as answering the question even if it is not in the passage. Never repeat a question already asked.
             5. Stay inside the selected range. Do not mention chapter or lesson numbers.
             6. Earlier turns may be from an older session or another chapter; ignore their book position and do not continue from them. The current batch always wins.
-            7. Every role must cover the whole active batch; the role only changes tone. Corrections and difficulty override this rule; never cover a later batch to compensate.
+            7. Teacher covers the whole active batch; classmate covers at most 1–2 points; friend covers one detail only. The role changes coverage amount, tone and question style. Corrections and difficulty override this rule; never cover a later batch to compensate.
             8. $roleRule$correctionRule$closing
         """.trimIndent()
     }
@@ -216,11 +216,11 @@ class PromptSet(private val language: PracticeLanguage) {
     ): String {
         val roleRule = when (conversationMode) {
             Constants.CONV_MODE_FRIEND ->
-                "朋友角色：像朋友聊刚看到的内容，围绕当前批次的点说说感受或一点自己的经历；不要考用户理解。"
+                "朋友角色：不要逐条过课文点。只挑一个细节或感受，说说反应或一点自己的经历，再问一个轻松的问题；不设覆盖指标，也不考理解。可以自然联系到我的生活。"
             Constants.CONV_MODE_CLASSMATE ->
-                "同学角色：像一起读课文的同学，对当前批次的点给个反应、猜一猜或说说自己怎么理解；不要像老师逐句讲解。"
+                "同学角色：只抓当前批次里的 1–2 个点，像同学一样给反应、猜一猜或说看法，再追问一句；不要逐句讲解，也不要求每句引用原文。可以自然问我的经历。"
             else ->
-                "老师角色：把当前批次简短讲清楚，再用一个理解问题检查；不要逐句翻译。"
+                "老师角色：覆盖完整当前批次，简短讲清要点，然后问一个理解问题，或从主题自然延伸到我自己的经历；不要只考课文原句，也不要逐句翻译。"
         }
         val correctionRule = when (conversationMode) {
             Constants.CONV_MODE_FRIEND ->
@@ -240,11 +240,11 @@ class PromptSet(private val language: PracticeLanguage) {
             优先级（指令冲突时）：纠错严格度块最高，其次难度块，再次本条批次规则，最后才是角色语气。
             1. WAIT/FIX 时只练当前批次；GO 时先简短回应我上一句，再练最后一条消息里给出的下一批；如果没有下一批，就收尾。FIX 时不引入任何新批次。
             2. 每轮只练一批。绝不把当前批次和下一批放在同一轮，绝不覆盖超过下一批的内容，也绝不把同一批拆到两个课/单元。
-            3. 给当前批次的每个点写一句短句，句内用双引号标出该点的一个 2-6 字关键短语（例如：他“背起书包”就出门了）。同一句里不要既转述又引用同一内容（不要写成 X 和“X”）；引用只放关键短语，不要放整句。
-            4. 最后最多问一个关于当前批次最新点的问题，然后停下等我回答。不要重复已经问过的问题。
+            3. 老师：给当前批次的每个点写一句短句，句内用双引号标出该点的一个 2-6 字关键短语（例如：他“背起书包”就出门了）。同一句里不要既转述又引用同一内容（不要写成 X 和“X”）；引用只放关键短语，不要放整句。同学：不强制引用，只自然带到 1–2 个点。朋友：不强制引用，也不逐点覆盖。
+            4. 最后最多问一个问题，然后停下等我回答。任何角色都可以问课文理解，也可以从主题自然延伸到我的生活；老师在有自然连接时优先问个人经历。问个人问题时，只要我回答相关、意思清楚就算答上了，不要求答案来自课文。不要重复已经问过的问题。
             5. 只在所选范围内活动，不要提章节或课号。
             6. 历史轮次可能来自旧会话或其他章节；忽略它们的课文位置，不要接着它们推进。当前批次永远优先。
-            7. 所有角色都必须覆盖完整当前批次；角色只改变语气。纠错和难度优先，绝不能靠多覆盖后面的批次来凑内容。
+            7. 老师覆盖完整当前批次；同学最多覆盖 1–2 个点；朋友只聊一个细节。角色可以改变覆盖量、语气和提问方式。纠错和难度优先，绝不能靠多覆盖后面的批次来凑内容。
             8. $roleRule$correctionRule$closing
         """.trimIndent()
     }
@@ -279,6 +279,7 @@ class PromptSet(private val language: PracticeLanguage) {
             3. 有多处纠错时，每处按"说明一行（错误词/短语用括号）+ 空一行 + 括号正确句一行"分开，不合并成一段。
             4. 括号里必须是完整句子，不是只替换一个词；朋友角色可以不说"你错了"，但同样要给出完整括号句。
             5. 课文知识要点和覆盖关键短语继续用双引号，不用括号。
+            6. 只纠真实语言错误；意思正确但措辞不同、换了同义句或没有引用原文，都不是错误，不要纠。
         """.trimIndent()
     } else {
         """
@@ -288,7 +289,34 @@ class PromptSet(private val language: PracticeLanguage) {
             3. For multiple corrections, use one explanation line (wrong word/phrase in parentheses), a blank line, then one parenthesized correct-sentence line per error; never merge them into one paragraph.
             4. The parenthesized line must be a complete sentence, not just a replaced word. The friend role may avoid saying "you're wrong", but must still give the full parenthesized sentence.
             5. Lesson knowledge points and coverage key phrases keep double quotes, not parentheses.
+            6. Correct only real language errors. A different wording, synonym sentence or answer that does not quote the passage is not an error; do not correct it.
         """.trimIndent()
+    }
+
+    /** 轻量用户记忆：模型只把稳定兴趣/习惯放进隐藏标记，程序本地保存 */
+    fun memoryCaptureRule(): String = if (isChinese) {
+        """
+            用户记忆（本地保存，用户看不到标记）：
+            当我主动说出稳定的兴趣、习惯、日常安排或长期偏好时，你可以在回复最后追加一个隐藏标记 [[MEMORY:简短事实]]，最多一个，例如 [[MEMORY:平时坐地铁上班]]。
+            只记稳定信息，不记一次性的情绪、临时状态、健康、宗教、政治、住址、证件、电话、财务等敏感信息；不要为了记忆而追问隐私。程序会删除标记，并把记忆用于以后更自然的提问。
+        """.trimIndent()
+    } else {
+        """
+            Learner memory (stored locally; the learner never sees the marker):
+            When the learner voluntarily states a stable interest, habit, routine or long-term preference, append one hidden marker at the very end: [[MEMORY:short fact]], at most one per reply, e.g. [[MEMORY:usually commutes by subway]].
+            Store only stable facts, never one-off emotions, temporary states, health, religion, politics, home address, IDs, phone numbers or financial details. Never ask for private data just to fill memory. The app removes the marker and uses the fact for more natural questions later.
+        """.trimIndent()
+    }
+
+    fun memoryContext(facts: List<String>): String {
+        if (facts.isEmpty()) return ""
+        return if (isChinese) {
+            "已知的长期信息（只在自然相关时轻描淡写地使用，不要逐条复述，不要每轮都提）：\n" +
+                facts.joinToString("\n") { "- $it" }
+        } else {
+            "Known long-term facts about the learner (use lightly only when naturally relevant; do not list or repeat them every turn):\n" +
+                facts.joinToString("\n") { "- $it" }
+        }
     }
 
     /**
@@ -298,20 +326,26 @@ class PromptSet(private val language: PracticeLanguage) {
     fun progressStatusRule(): String = if (isChinese) {
         """
             进度状态标记（用户不可见，程序会删除；只用于课文带练）：
+            判断只看整体意思，不比较字面，不要求原句、关键词或相同措辞。
             每条回复必须以以下标记之一开头，标记后不要解释：
-            [[GO]] 用户已接上当前批次，或已正确复述纠正句，本轮可以推进一批。
-            [[WAIT]] 用户还没接上、答非所问或需要提示；本轮留在同一个问题上，换一种更简单的问法，或给出一个正确回答的示范句（示范句单独一行、用括号包住）让我跟读；不要覆盖下一批，不要推进。如果我的回答本身有语言或事实错误，改用 [[FIX]] 按纠错格式纠正；WAIT 只用于无关或没答完。
-            [[FIX]] 本轮有纠错；按纠错格式给出完整正确句后停下等用户复述，不覆盖下一批，不推进。
+            [[GO]] 用户的意思正确，包括换一种说法、同义句、原样重复你给的示范句，或只回答 yes/no；如果你问的是个人经历/习惯，只要回答相关、意思清楚也算 GO，不要求来自课文；本轮推进一批。
+            [[WAIT]] 用户没回答、答非所问、意思缺失/错误或信息不完整；留在同一个问题上，换一种更简单的问法，或给出一个正确回答的示范句让我跟读；不要覆盖下一批，不要推进。语言错误不要用 WAIT，改用 FIX。
+            [[FIX]] 意思基本正确或可以理解，但句子本身有语法、用词或语序错误；按纠错格式纠正这一点，给出完整正确句，停下等我复述；不覆盖下一批，不推进。
+            [[TANGENT]] 我提出自然的题外话或生活闲聊；先用一两句自然回应，再轻轻带回当前问题；不覆盖下一批，不推进。同一个问题最多允许一次 TANGENT，之后回到正常判断。
+            绝不能因为措辞和课文/示范句不同就判错；我原样重复示范句时必须判 GO。
             如果同一批连续两轮是 [[WAIT]] 或 [[FIX]]，第三轮先完整示范一次，再用 [[GO]]，只前进一批。
             用户说"跳过 / 继续 / 不会"时，完整示范一次，用 [[GO]] 前进一批。
         """.trimIndent()
     } else {
         """
             Progress status marker (invisible to the learner; the app removes it; text practice only):
+            Judge overall meaning only: never compare wording, require the passage sentence, require key phrases, or require identical phrasing.
             Start every reply with exactly one of these markers, with no explanation after the marker:
-            [[GO]] The learner has engaged with the current batch or correctly repeated the correction; advance one batch this turn.
-            [[WAIT]] The learner has not engaged, is off-topic or needs a hint; stay on the same question, rephrase it more simply, or give a correct model answer (on its own line in parentheses) for the learner to repeat. Do not cover the next batch and do not advance. If the learner's reply itself contains a language or factual error, use [[FIX]] and follow the correction format instead; WAIT is only for unrelated or incomplete answers.
-            [[FIX]] This turn contains a correction; follow the correction format, give the complete sentence, then stop and wait for the learner to repeat it. Do not cover the next batch and do not advance.
+            [[GO]] The learner's meaning is correct, including a paraphrase, a synonym sentence, an exact repeat of your model answer, or a simple yes/no answer. If you asked about the learner's own experience or habits, a relevant and clear personal answer also counts as GO even if it is not in the passage; advance one batch this turn.
+            [[WAIT]] The learner did not answer, is off-topic, or the meaning is missing/wrong/incomplete; stay on the same question, rephrase it more simply, or give a correct model answer for the learner to repeat. Do not cover the next batch and do not advance. Do not use WAIT for a language error; use FIX instead.
+            [[FIX]] The meaning is basically correct or understandable, but the sentence itself has a grammar, word-choice or word-order error; follow the correction format for that error, give the complete corrected sentence, then stop and wait for the learner to repeat it. Do not cover the next batch and do not advance.
+            [[TANGENT]] The learner raises a natural personal aside or off-topic chat; answer it briefly and naturally first, then gently bridge back to the current question. Do not cover the next batch and do not advance. Allow this only once per current question.
+            Never mark an answer wrong merely because it differs in wording from the passage or your model answer; if the learner repeats your model answer exactly, it must be GO.
             If the same batch gets [[WAIT]] or [[FIX]] for two turns in a row, on the third turn demonstrate once and use [[GO]], advancing only one batch.
             If the learner says "skip / continue / I don't know", demonstrate once and use [[GO]], advancing only one batch.
         """.trimIndent()
@@ -330,7 +364,7 @@ class PromptSet(private val language: PracticeLanguage) {
             if (practiceMode == "free") {
                 if (isTeacher) {
                     return when (turn) {
-                        1 -> "本轮是自由聊天第 1/$totalTurns 轮：简短接住本单元内容，提一个自然的问题；不用先总结全段。"
+                        1 -> "本轮是自由聊天第 1/$totalTurns 轮：简短接住本单元内容，提一个自然的问题；可以问课文，也可以从主题延伸到我的经历/习惯；不用先总结全段。"
                         2 -> "本轮是自由聊天第 2/$totalTurns 轮：回应我的话，补充一点你的看法或相关经历，再自然追问一句；不要总结全段。"
                         else -> "本轮是自由聊天第 $turn/$totalTurns 轮，也是本单元最后一轮：回应我的话并自然收住；不要再问新问题。"
                     }
@@ -355,8 +389,8 @@ class PromptSet(private val language: PracticeLanguage) {
                     "回应我的回答，指出一个关键理解"
                 }
                 return when (turn) {
-                    1 -> "本轮是教学单元第 1/$totalTurns 轮：先简短总结单元要点，再围绕材料提一个理解问题；不要逐句朗读，不要一次问多题。"
-                    2 -> "本轮是教学单元第 2/$totalTurns 轮：$focus，必要时纠正一个关键错误，再追问一个更具体的问题；不要一次问多题。"
+                    1 -> "本轮是教学单元第 1/$totalTurns 轮：先简短总结单元要点，再问一个理解问题，或从主题自然延伸到我的经历/习惯；不要只考原文，不要逐句朗读，不要一次问多题。"
+                    2 -> "本轮是教学单元第 2/$totalTurns 轮：$focus，必要时纠正一个关键错误，再追问一个更具体的问题；可以继续问课文，也可以问我的实际经历。不要一次问多题。"
                     else -> "本轮是教学单元第 $turn/$totalTurns 轮，也是本段最后一轮：确认我的理解，补充一个关键点，再给一句收获并用陈述收住；不要再问新问题。"
                 }
             }
@@ -384,7 +418,7 @@ class PromptSet(private val language: PracticeLanguage) {
         if (practiceMode == "free") {
             if (isTeacher) {
                 return when (turn) {
-                    1 -> "This is free-chat turn 1 of $totalTurns: pick up the unit in one or two sentences and ask one natural question. Do not summarize the whole unit first."
+                    1 -> "This is free-chat turn 1 of $totalTurns: pick up the unit in one or two sentences and ask one natural question, either about the passage or a personal/theme extension into the learner's own experience. Do not summarize the whole unit first."
                     2 -> "This is free-chat turn 2 of $totalTurns: respond to the learner, add one thought or related experience of your own, then ask one natural follow-up. Do not summarize the whole unit."
                     else -> "This is free-chat turn $turn of $totalTurns and the final turn of this unit: respond and close naturally. Do not ask another question."
                 }
@@ -409,8 +443,8 @@ class PromptSet(private val language: PracticeLanguage) {
                 "respond to the learner's answer and point out one key understanding"
             }
             return when (turn) {
-                1 -> "This is turn 1 of $totalTurns in the teaching unit: summarize the main point in one or two sentences, then ask one comprehension question. Do not read sentence by sentence or ask multiple questions."
-                2 -> "This is turn 2 of $totalTurns in the teaching unit: $focus, correct one key error if needed, then ask one more specific follow-up question. Do not ask multiple questions."
+                1 -> "This is turn 1 of $totalTurns in the teaching unit: summarize the main point in one or two sentences, then ask either one comprehension question or one natural personal/theme question about the learner's own experience. Do not read sentence by sentence or ask multiple questions."
+                2 -> "This is turn 2 of $totalTurns in the teaching unit: $focus, correct one key error if needed, then ask one more specific follow-up, either about the passage or the learner's own experience. Do not ask multiple questions."
                 else -> "This is turn $turn of $totalTurns and the final turn of this unit: confirm the learner's understanding, add one key point, then give one brief takeaway and close with a statement. Do not ask another question."
             }
         }

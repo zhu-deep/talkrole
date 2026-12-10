@@ -70,36 +70,6 @@ class PracticeSchedule(
     }
 
     /**
-     * 用户这一句是否至少碰到了当前批次的某个点：英文命中 2 个实词，中文命中 2 个二字组。
-     * 用于决定能不能把下一批材料交给模型，避免答非所问时模型提前讲下一批。
-     */
-    fun mentionsBatch(
-        reply: String,
-        from: Int,
-        until: Int,
-        chinese: Boolean,
-        minHits: Int = 2
-    ): Boolean {
-        if (reply.isBlank()) return false
-        val end = until.coerceAtMost(sentences.size)
-        if (chinese) {
-            val replyBigrams = normalizeChineseForMatch(reply).windowed(2).toSet()
-            if (replyBigrams.isEmpty()) return false
-            return (from.coerceAtLeast(0) until end).any { index ->
-                normalizeChineseForMatch(sentences[index].text)
-                    .windowed(2)
-                    .toSet()
-                    .count { it in replyBigrams } >= minHits
-            }
-        }
-        val replyWords = contentWords(reply).toSet()
-        if (replyWords.isEmpty()) return false
-        return (from.coerceAtLeast(0) until end).any { index ->
-            contentWords(sentences[index].text).count { it in replyWords } >= minHits
-        }
-    }
-
-    /**
      * 某个练习点是否被回复覆盖：短句要求整句出现，长句优先认引号里的关键词，
      * 没有引号时按实词命中率判断。门槛偏严，宁可重试一轮，也不让书签跳过内容。
      */

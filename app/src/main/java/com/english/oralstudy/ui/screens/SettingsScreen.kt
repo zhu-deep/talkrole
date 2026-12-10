@@ -90,6 +90,7 @@ fun SettingsScreen(
     var cosyKeySaved by remember { mutableStateOf(false) }
     var cosyKeyVisible by remember { mutableStateOf(false) }
     var cosyKeySaveFailed by remember { mutableStateOf(false) }
+    var cosyKeyInvalid by remember { mutableStateOf(false) }
     var speedLevel by remember { mutableIntStateOf(AppSettings.ttsSpeedLevel) }
     var autoSpeak by remember { mutableStateOf(AppSettings.autoSpeak) }
     var cloudAutoSpeakFull by remember { mutableStateOf(AppSettings.cloudAutoSpeakFullReply) }
@@ -308,6 +309,7 @@ fun SettingsScreen(
                         cosyKeyInput = it
                         cosyKeySaved = false
                         cosyKeySaveFailed = false
+                        cosyKeyInvalid = false
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(bi("百炼 API Key（云端朗读共用）", "Bailian API key (for cloud speech)")) },
@@ -334,8 +336,12 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = {
-                        cosyKeySaved = AppSettings.saveCosyVoiceKey(cosyKeyInput.trim())
-                        cosyKeySaveFailed = !cosyKeySaved
+                        val candidate = cosyKeyInput.trim()
+                        cosyKeyInvalid = candidate.isNotEmpty() &&
+                            !AppSettings.isValidCloudTtsKey(candidate)
+                        cosyKeySaved = !cosyKeyInvalid &&
+                            AppSettings.saveCosyVoiceKey(candidate)
+                        cosyKeySaveFailed = !cosyKeySaved && !cosyKeyInvalid
                         if (cosyKeySaved) TtsManager.refreshProvider()
                     }) {
                         Text(bi("保存", "Save"))
@@ -346,6 +352,8 @@ fun SettingsScreen(
                             AppSettings.saveCosyVoiceKey("")
                             cosyKeyInput = ""
                             cosyKeySaved = false
+                            cosyKeyInvalid = false
+                            cosyKeySaveFailed = false
                             TtsManager.refreshProvider()
                         },
                         enabled = cosyKeyInput.isNotEmpty()
@@ -361,12 +369,19 @@ fun SettingsScreen(
                         )
                     }
                 }
-                if (cosyKeySaveFailed) {
+                if (cosyKeyInvalid || cosyKeySaveFailed) {
                     Text(
-                        text = bi(
-                            "保存失败：本机加密出错，请重试",
-                            "Save failed: encryption error, please retry"
-                        ),
+                        text = if (cosyKeyInvalid) {
+                            bi(
+                                "Key 格式不正确：只能包含英文、数字和常见符号，不能有中文、空格或换行",
+                                "Invalid key: use ASCII letters, digits and common symbols only; no Chinese, spaces or line breaks."
+                            )
+                        } else {
+                            bi(
+                                "保存失败：本机加密出错，请重试",
+                                "Save failed: encryption error, please retry"
+                            )
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(top = 4.dp)

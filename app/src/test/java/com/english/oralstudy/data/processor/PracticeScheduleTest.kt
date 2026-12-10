@@ -179,29 +179,6 @@ class PracticeScheduleTest {
     }
 
     @Test
-    fun mentionsBatchDistinguishesRelevantFromIrrelevantReply() {
-        val schedule = build(
-            "She took her cash card out.\nShe inserted the card into the slot.",
-            mergeFragments = true
-        )
-
-        assertTrue(schedule.mentionsBatch("She took her card out.", 0, 2, chinese = false))
-        assertFalse(schedule.mentionsBatch("Keep your cash.", 0, 2, chinese = false))
-        assertFalse(schedule.mentionsBatch("Oh", 0, 2, chinese = false))
-    }
-
-    @Test
-    fun mentionsBatchWorksForChinese() {
-        val schedule = build(
-            "他先刷牙，然后吃早饭。\n然后他去学校。",
-            mergeFragments = false
-        )
-
-        assertTrue(schedule.mentionsBatch("先刷牙", 0, 2, chinese = true))
-        assertFalse(schedule.mentionsBatch("我不知道", 0, 2, chinese = true))
-    }
-
-    @Test
     fun chineseCoverageAcceptsQuotedKeyPhrase() {
         val schedule = build(
             "他先刷牙，然后吃早饭。",

@@ -110,11 +110,11 @@ class CosyVoiceTtsProvider(private val context: Context) : TtsProvider {
         )
         if (sentences.isEmpty()) return
 
-        if (AppSettings.cosyVoiceApiKey.isBlank()) {
+        if (!AppSettings.hasValidCloudTtsKey) {
             initStatus = TtsInitStatus.ERROR
             initMessage = bi(
-                "尚未配置百炼 API Key，请在设置的「API Key 与今日用量」中填写",
-                "Bailian API key not set. Add it in Settings."
+                "百炼 API Key 未配置或格式无效，请只填写英文/数字字符",
+                "Bailian API key is missing or invalid; use ASCII characters only."
             )
             lastError = initMessage
             LogUtils.w(TAG, initMessage)

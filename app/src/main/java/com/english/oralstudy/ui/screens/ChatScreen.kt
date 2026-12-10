@@ -122,6 +122,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.english.oralstudy.data.settings.AppSettings
@@ -133,6 +134,7 @@ import com.english.oralstudy.ui.components.ChatBubble
 import com.english.oralstudy.ui.components.ConversationHistorySheet
 import com.english.oralstudy.ui.components.DocumentLibrarySheet
 import com.english.oralstudy.ui.components.FloatingDocumentPanel
+import com.english.oralstudy.ui.components.LegalNoticeDialog
 import com.english.oralstudy.ui.components.WordLookupDialog
 import com.english.oralstudy.ui.components.PasteTextScreen
 import com.english.oralstudy.ui.components.AppendTextScreen
@@ -158,6 +160,17 @@ fun ChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var inputText by remember { mutableStateOf("") }
+    // versionCode + versionName：安装或每次更新都会变化，用于重新展示说明/免责声明
+    val appVersion = remember {
+        runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val code = PackageInfoCompat.getLongVersionCode(info)
+            "${code}-${info.versionName}" to (info.versionName ?: "?")
+        }.getOrDefault("" to "?")
+    }
+    var showLegalNotice by remember {
+        mutableStateOf(AppSettings.legalAcceptedVersion != appVersion.first)
+    }
 
     // 语音输入入口已下线；底层 STT/AudioRecorder 能力暂时保留，供以后恢复。
     var showSettings by remember { mutableStateOf(false) }
@@ -1181,6 +1194,16 @@ fun ChatScreen(
             loadText = { viewModel.loadActiveDocumentText() },
             onSave = { viewModel.saveActiveDocumentText(it) },
             onDismiss = { showDocumentPanel = false }
+        )
+    }
+
+    if (showLegalNotice) {
+        LegalNoticeDialog(
+            versionName = appVersion.second,
+            onAgree = {
+                AppSettings.legalAcceptedVersion = appVersion.first
+                showLegalNotice = false
+            }
         )
     }
 

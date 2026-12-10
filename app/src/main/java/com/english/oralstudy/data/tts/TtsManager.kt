@@ -58,7 +58,7 @@ object TtsManager {
      */
     fun refreshProvider(): TtsProvider {
         val engine = AppSettings.ttsEngine
-        val hasKey = AppSettings.cosyVoiceApiKey.isNotBlank()
+        val hasKey = AppSettings.hasValidCloudTtsKey
         val provider: TtsProvider = when {
             engine == Constants.TTS_ENGINE_COSYVOICE && hasKey ->
                 cosyVoiceProvider ?: CosyVoiceTtsProvider(appContext).also { cosyVoiceProvider = it }
@@ -66,7 +66,7 @@ object TtsManager {
                 miniMaxProvider ?: MiniMaxTtsProvider(appContext).also { miniMaxProvider = it }
             else -> {
                 if (engine != Constants.TTS_ENGINE_OFFLINE) {
-                    LogUtils.w(TAG, "已选云端朗读但未配置百炼 Key，本次退回离线引擎")
+                    LogUtils.w(TAG, "已选云端朗读但百炼 Key 未配置或格式无效，本次退回离线引擎")
                 }
                 offlineProvider()
             }

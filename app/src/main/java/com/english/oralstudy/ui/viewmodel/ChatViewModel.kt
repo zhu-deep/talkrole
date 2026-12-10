@@ -33,6 +33,7 @@ import com.english.oralstudy.data.local.entity.Document
 import com.english.oralstudy.data.local.entity.Lesson
 import com.english.oralstudy.data.local.entity.Message
 import com.english.oralstudy.data.local.entity.UsageRecord
+import com.english.oralstudy.data.memory.UserMemoryStore
 import com.english.oralstudy.data.processor.DocumentProcessor
 import com.english.oralstudy.data.processor.PracticeSchedule
 import com.english.oralstudy.data.processor.PracticeScheduleBuilder
@@ -75,13 +76,18 @@ private data class BatchWindow(
 )
 
 private val PRACTICE_STATUS_REGEX =
-    Regex("\\[\\[(GO|WAIT|FIX)]]", RegexOption.IGNORE_CASE)
+    Regex("\\[\\[(GO|WAIT|FIX|TANGENT)]]", RegexOption.IGNORE_CASE)
+private val MEMORY_MARKER_REGEX =
+    Regex("\\[\\[MEMORY:([^\\]\\r\\n]{1,80})]]", RegexOption.IGNORE_CASE)
 
 private fun practiceStatusOf(text: String): String? =
     PRACTICE_STATUS_REGEX.find(text)?.groupValues?.get(1)?.uppercase()
 
 private fun stripPracticeStatus(text: String): String =
     PRACTICE_STATUS_REGEX.replace(text, "").trimStart()
+
+private fun stripMemoryMarkers(text: String): String =
+    MEMORY_MARKER_REGEX.replace(text, "").trimEnd()
 
 private fun extractJsonObject(text: String): String? {
     val start = text.indexOf('{')
@@ -95,12 +101,12 @@ private fun looksLikeNonAnswer(text: String, chinese: Boolean): Boolean {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return true
     if (chinese) {
-        val cjk = trimmed.count { it in '\u4e00'..'\u9fff' }
-        return cjk < 2 || listOf("不知道", "不会", "不懂", "随便", "不清楚").any { it in trimmed }
+        return listOf("不知道", "不会", "不懂", "不清楚", "随便", "嗯", "哦", "啊")
+            .any { it == trimmed || it in trimmed }
     }
-    val words = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
-    if (words.size < 3) return true
-    val lower = trimmed.lowercase()
+    val lower = trimmed.lowercase().trim(' ', '.', ',', '!', '?', '。', '，', '！', '？')
+    val filler = setOf("oh", "o", "hmm", "hm", "uh", "um", "the", "a", "an", "ok", "okay")
+    if (lower in filler) return true
     return listOf("i don't know", "i dont know", "no idea", "not sure", "don't understand", "dont understand")
         .any { it in lower }
 }
@@ -192,6 +198,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var coverageMisses: Int = 0
     // 连续 WAIT/FIX 次数：达到上限后示范放行一个点，避免用户一直说不出而永久停住
     private var coverageHolds: Int = 0
+    // 当前问题是否已经用过一次题外闲聊；用它保证只放行一次 TANGENT
+    private var tangentUsed: Boolean = false
 
     // 对话历史（用于上下文组装）
     private var conversationHistory: List<Pair<String, String>> = emptyList() // (user, assistant)
@@ -1000,14 +1008,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 coverageEnd = batch.currentEnd
                                 coverageBatchEnd = batch.currentEnd
                                 val hasNextBatch = batch.nextStart != null && batch.nextEnd != null
-                                val learnerEngaged = !looksLikeNonAnswer(userInput, chineseCoverage) &&
-                                    schedule.mentionsBatch(
-                                        userInput,
-                                        batch.currentStart,
-                                        batch.currentEnd,
-                                        chineseCoverage,
-                                        minHits = 1
-                                    )
+                                val learnerEngaged = !looksLikeNonAnswer(userInput, chineseCoverage)
                                 val includeNext = hasNextBatch && learnerEngaged
                                 coverageNextWithheld = hasNextBatch && !includeNext
                                 coverageNextStart = if (includeNext) batch.nextStart ?: 0 else 0
@@ -1129,11 +1130,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val languageRule = prompts.languageRule(_uiState.value.explanationMode)
                 val currentDate = java.time.LocalDate.now()
                     .format(java.time.format.DateTimeFormatter.ofPattern("MMMM d, yyyy, EEEE", java.util.Locale.ENGLISH))
+                val memoryFacts = UserMemoryStore.facts(getApplication())
                 val systemPrompt = buildString {
                     appendLine(prompts.base)
                     appendLine()
                     // 模型自身不知道"今天"，不注入日期就无法回答日期/年份类问题
                     appendLine("Current date (for any date/year question): $currentDate.")
+                    appendLine()
+                    if (memoryFacts.isNotEmpty()) {
+                        appendLine(prompts.memoryContext(memoryFacts))
+                        appendLine()
+                    }
+                    appendLine(prompts.memoryCaptureRule())
                     appendLine()
                     // 切人设/模式后仍保留历史：显式让模型忽略历史里的旧角色/旧场景，只按当前设定回复
                     appendLine("Priority note: Always follow the current persona and practice-mode settings given in this prompt. Treat the persona, tone, scene and topic-steering in earlier conversation turns as outdated — do not continue or mimic them. If the history conflicts with the current settings, the current settings always win.")
@@ -1225,11 +1233,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 "next batch withheld because the learner's reply did not engage the current batch"
                             else -> "no next batch"
                         }
+                        val coverageCue = when (_uiState.value.conversationMode) {
+                            Constants.CONV_MODE_FRIEND ->
+                                "Friend: pick one detail or feeling; no point-by-point coverage and no forced quotes."
+                            Constants.CONV_MODE_CLASSMATE ->
+                                "Classmate: cover only 1-2 points naturally; no forced quotes."
+                            else ->
+                                "Teacher: cover every point in the active batch, one sentence per point with a 3-6 word key phrase quoted inside it."
+                        }
                         appendLine(
                             "Practice batches (current points ${coverageStart + 1}-$coverageEnd of $totalPoints; $nextInfo). " +
                                 "WAIT/FIX: practice only the current batch. GO: briefly acknowledge the learner's previous answer, then practice only the next batch; if there is genuinely no next batch, close instead. " +
                                 "Never practice both batches in one reply, never cover more than the next batch, and never split a batch across a lesson boundary. " +
-                                "For every point in the active batch write one sentence with a 3-6 word key phrase quoted inside it; ask one question at the end, then stop."
+                                "$coverageCue Ask one question at the end, then stop."
                         )
                         if (coverageNextWithheld) {
                             appendLine(
@@ -1254,11 +1270,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 "下一批暂不提供，因为我上一句没有接上当前批"
                             else -> "没有下一批"
                         }
+                        val coverageCue = when (_uiState.value.conversationMode) {
+                            Constants.CONV_MODE_FRIEND ->
+                                "朋友：只挑一个细节或感受，不逐点覆盖，不强制引用。"
+                            Constants.CONV_MODE_CLASSMATE ->
+                                "同学：只自然带到 1–2 个点，不强制引用。"
+                            else ->
+                                "老师：覆盖当前批每个点，每个点一句，句内用双引号标一个 2-6 字关键短语。"
+                        }
                         appendLine(
                             "练习批次（当前批第 ${coverageStart + 1}-$coverageEnd 点，共 $totalPoints 点；$nextInfo）。" +
                                 "WAIT/FIX 时只练当前批；GO 时先简短回应我上一句，再只练下一批；确实没有下一批才收尾。" +
                                 "绝不把两批放在同一轮，绝不覆盖超过下一批，也绝不把同一批拆到两个课/单元。" +
-                                "给当前批每个点写一句短句，句内用双引号标一个 2-6 字关键短语，最后问一个问题后停下。"
+                                "$coverageCue 最后问一个问题后停下。"
                         )
                         if (coverageNextWithheld) {
                             appendLine(
@@ -1361,7 +1385,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     "没有收到 AI 回复，请重试。",
                     "No reply received. Please try again."
                 )
-                val assistantMessage = stripPracticeStatus(rawAssistantMessage)
+                MEMORY_MARKER_REGEX.findAll(rawAssistantMessage).forEach { match ->
+                    UserMemoryStore.add(getApplication(), match.groupValues[1])
+                }
+                val assistantMessage = stripMemoryMarkers(
+                    stripPracticeStatus(rawAssistantMessage)
+                )
                 val practiceStatus = practiceStatusOf(rawAssistantMessage)
                     ?: if (hasCorrectionLine(assistantMessage)) "FIX" else null
 
@@ -1392,29 +1421,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 // 回复成功才提交：课文对话按实际覆盖推进，其他模式仍按角色轮数推进
                 if (coverageMode && schedule != null) {
                     if (conversationProgress < schedule.total) {
-                        val hold = practiceStatus == "WAIT" || practiceStatus == "FIX"
+                        val tangent = practiceStatus == "TANGENT"
+                        val hold = practiceStatus == "WAIT" || practiceStatus == "FIX" || tangent
                         if (hold) {
-                            coverageHolds++
-                            coverageMisses = 0
-                            val next = if (coverageHolds >= MAX_COVERAGE_HOLDS) {
+                            if (tangent && !tangentUsed) {
+                                // 第一次题外闲聊：自然回应但不推进、不计失败
+                                tangentUsed = true
                                 coverageHolds = 0
-                                coverageBatchEnd.coerceAtMost(schedule.total)
+                                coverageMisses = 0
+                                LogUtils.i("Coverage", "tangent once progress=$conversationProgress")
                             } else {
-                                conversationProgress
-                            }
-                            LogUtils.i(
-                                "Coverage",
-                                "hold=$practiceStatus holds=$coverageHolds " +
-                                    "progress=$conversationProgress->$next"
-                            )
-                            if (next != conversationProgress) {
-                                conversationProgress = next
-                                practiceTurn = 0
-                                db.conversationDao().updateProgress(conversationId, next, 0)
-                                refreshProgressLabel()
+                                coverageHolds++
+                                coverageMisses = 0
+                                val next = if (coverageHolds >= MAX_COVERAGE_HOLDS) {
+                                    coverageHolds = 0
+                                    tangentUsed = false
+                                    coverageBatchEnd.coerceAtMost(schedule.total)
+                                } else {
+                                    conversationProgress
+                                }
+                                LogUtils.i(
+                                    "Coverage",
+                                    "hold=$practiceStatus holds=$coverageHolds " +
+                                        "progress=$conversationProgress->$next"
+                                )
+                                if (next != conversationProgress) {
+                                    conversationProgress = next
+                                    practiceTurn = 0
+                                    db.conversationDao().updateProgress(conversationId, next, 0)
+                                    refreshProgressLabel()
+                                }
                             }
                         } else {
                             coverageHolds = 0
+                            tangentUsed = false
                             coverageMisses = 0
                             val next: Int
                             if (practiceStatus == "GO") {

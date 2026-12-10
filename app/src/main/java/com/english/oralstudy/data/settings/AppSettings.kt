@@ -42,6 +42,7 @@ object AppSettings {
     private const val KEY_LLM_COST = "llm_usage_cost"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_UI_LANGUAGE = "ui_language"
+    private const val KEY_LEGAL_ACCEPTED_VERSION = "legal_accepted_version"
 
     /** 界面语言取值（只影响界面文案，不影响 AI 回复语言） */
     const val LANG_ZH = "zh"
@@ -98,9 +99,20 @@ object AppSettings {
     val cosyVoiceApiKey: String
         get() = SecureKeyStore.getString(Constants.KEY_ALIAS_COSYVOICE) ?: ""
 
-    /** 保存百炼 Key；加密失败返回 false */
-    fun saveCosyVoiceKey(value: String): Boolean =
-        SecureKeyStore.putString(Constants.KEY_ALIAS_COSYVOICE, value)
+    /** 云端 TTS Key 必须是可放进 HTTP 头的可见 ASCII；中文、空格、换行都会让 OkHttp 崩溃 */
+    fun isValidCloudTtsKey(value: String): Boolean =
+        value.isNotBlank() && value.length >= 8 && value.all { it.code in 33..126 }
+
+    /** 已保存的百炼 Key 是否仍可用于云端朗读 */
+    val hasValidCloudTtsKey: Boolean
+        get() = isValidCloudTtsKey(cosyVoiceApiKey)
+
+    /** 保存百炼 Key；格式非法或加密失败返回 false */
+    fun saveCosyVoiceKey(value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isNotEmpty() && !isValidCloudTtsKey(trimmed)) return false
+        return SecureKeyStore.putString(Constants.KEY_ALIAS_COSYVOICE, trimmed)
+    }
 
     /**
      * 朗读引擎：offline=本机离线（不花钱、无需网络）/ cosyvoice=云端标准 / minimax=云端情感
@@ -206,6 +218,11 @@ object AppSettings {
         set(value) = prefs.edit()
             .putString(KEY_UI_LANGUAGE, if (value == LANG_EN) LANG_EN else LANG_ZH)
             .apply()
+
+    /** 已阅读并同意的版本标识；每次安装/更新版本变化时重新展示说明与免责声明 */
+    var legalAcceptedVersion: String
+        get() = prefs.getString(KEY_LEGAL_ACCEPTED_VERSION, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LEGAL_ACCEPTED_VERSION, value).apply()
 
     /** 纠错严格度：lenient / standard / strict */
     var correctionStrictness: String
